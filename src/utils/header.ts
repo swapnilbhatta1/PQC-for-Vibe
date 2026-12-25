@@ -103,11 +103,12 @@ export function serializePqv1Header(params: Pqv1HeaderParams): Uint8Array {
 
 /**
  * Parses and validates a 53-byte PQV1 binary header from the prefix of an envelope buffer.
+ * Pass `expectedAlgId = null` to accept any valid suite `algId` for subsequent suite lookup.
  */
 export function parsePqv1Header(
   envelopeBytes: Uint8Array,
   expectedMagic: Uint8Array = PQV1_MAGIC,
-  expectedAlgId: number = ALG_ID_XWING_HKDF_AES256GCM
+  expectedAlgId: number | readonly number[] | null = ALG_ID_XWING_HKDF_AES256GCM
 ): ParsedPqv1Header {
   if (!(envelopeBytes instanceof Uint8Array) || envelopeBytes.length < PQV1_HEADER_BYTE_LENGTH) {
     throw new PqcWireFormatError(
@@ -121,7 +122,11 @@ export function parsePqv1Header(
   }
 
   const algId = envelopeBytes[4]!;
-  if (algId !== expectedAlgId) {
+  if (typeof expectedAlgId === 'number' && algId !== expectedAlgId) {
+    throw new PqcWireFormatError(
+      `Unsupported envelope algorithm ID: 0x${algId.toString(16).padStart(2, '0')}`
+    );
+  } else if (Array.isArray(expectedAlgId) && !expectedAlgId.includes(algId)) {
     throw new PqcWireFormatError(
       `Unsupported envelope algorithm ID: 0x${algId.toString(16).padStart(2, '0')}`
     );
@@ -157,10 +162,6 @@ export function parsePqv1Header(
 /**
  * Computes the combined payload Additional Authenticated Data (AAD):
  * `effectiveAAD = SHA-256(header || encodeUTF8(aadContext || ""))`
- *
- * Binding the 53-byte canonical header AND caller row/domain context inside GCM AAD
- * guarantees that flipping any byte in `magic`, `algId`, `kid`, `hkdfSalt`, `wrapIv`,
- * `payloadIv`, or copying ciphertext across database rows immediately fails authentication.
  */
 export function computeEffectiveAad(
   headerBytes: Uint8Array,

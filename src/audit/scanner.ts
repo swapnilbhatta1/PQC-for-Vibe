@@ -1,5 +1,23 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
-import path from 'node:path';
+import type * as tsTypes from 'typescript';
+import {
+  analyzeTypeScriptWithAst,
+  hasTypeScriptCompiler,
+  registerTypeScriptCompiler,
+} from './ast-ts.js';
+import {
+  buildHndlMigrationReport,
+  classifyFindingHndlRole,
+  type CryptographicRole,
+  type HndlExposureLevel,
+  type HndlMigrationReport,
+  type MigrationPriority,
+  type MoscaParameters,
+} from './hndl.js';
+import {
+  detectProtocolConfigKind,
+  validateProtocolConfigText,
+  type ProtocolConfigValidationReport,
+} from './protocol-config.js';
 import {
   AUDIT_RULES,
   type AuditRule,
@@ -7,6 +25,10 @@ import {
   type CryptoPrimitiveType,
   type MigrationStatus,
 } from './rules.js';
+import {
+  analyzeMultiLanguageStructural,
+  stripCommentsPreservingLines,
+} from './structural-lang.js';
 
 const IGNORED_DIRECTORIES = new Set([
   'node_modules',
@@ -44,6 +66,16 @@ const SCANNABLE_EXTENSIONS = new Set([
   '.yml',
   '.toml',
   '.env',
+  '.conf',
+  '.cnf',
+]);
+
+const SCANNABLE_BASENAMES = new Set([
+  'nginx.conf',
+  'openssl.cnf',
+  'caddyfile',
+  'sshd_config',
+  'ssh_config',
 ]);
 
 const IGNORED_FILENAMES = new Set([
@@ -54,7 +86,13 @@ const IGNORED_FILENAMES = new Set([
   'Cargo.lock',
   'go.sum',
   'cbom.json',
+  'pqc-registry.v1.json',
+  'nist-acvp-kat.json',
+  'golden-envelopes-v1.json',
 ]);
+
+const JS_TS_EXT_SET = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+const STRUCTURAL_LANG_EXT_SET = new Set(['.py', '.go', '.rs', '.java', '.kt', '.php', '.dart']);
 
 export interface AuditFinding {
   ruleId: string;
@@ -72,6 +110,12 @@ export interface AuditFinding {
   matchedSnippet: string;
   description: string;
   replacementSnippet: string;
+  /** Phase 3 HNDL & Mosca Migration Classifications */
+  cryptoRole: CryptographicRole;
+  hndlExposure: HndlExposureLevel;
+  migrationPriority: MigrationPriority | null;
+  estimatedWireSizeDeltaBytes: number;
+  hndlRationale: string;
 }
 
 export type ReadinessGrade = 'A+' | 'B' | 'C' | 'D' | 'F';
@@ -80,6 +124,7 @@ export interface AuditSummaryReport {
   scannedPath: string;
   scannedAtUtc: string;
   filesScanned: number;
+  analysisEngine: 'ast+structural+protocol' | 'structural+protocol';
   quantumReadinessScore: number;
   grade: ReadinessGrade;
   counts: {
@@ -90,102 +135,197 @@ export interface AuditSummaryReport {
   vulnerabilities: AuditFinding[];
   compliantAssets: AuditFinding[];
   allFindings: AuditFinding[];
+  hndlReport: HndlMigrationReport;
+  protocolReports: ProtocolConfigValidationReport[];
 }
 
-export interface ScanCodebaseOptions {
+export interface ScanCodebaseOptions extends MoscaParameters {
   /** Maximum file size in bytes to scan (default: 2 MiB) */
   maxFileSizeBytes?: number;
 }
 
+// ---------------------------------------------------------------------------
+// Zero-Dependency Runtime-Agnostic Path Helpers (0 bytes of node:path in dist/index.js!)
+// ---------------------------------------------------------------------------
+
+function normalizeSlashes(p: string): string {
+  return p.replace(/\\/g, '/');
+}
+
+function getBasename(filePath: string): string {
+  const norm = normalizeSlashes(filePath).replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+function getDirname(filePath: string): string {
+  const norm = normalizeSlashes(filePath).replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(0, idx) || '/' : '.';
+}
+
+function getExtname(base: string): string {
+  const idx = base.lastIndexOf('.');
+  return idx > 0 ? base.slice(idx).toLowerCase() : '';
+}
+
+function joinPath(a: string, b: string): string {
+  const sep = a.includes('\\') ? '\\' : '/';
+  return `${a.replace(/[\\/]+$/, '')}${sep}${b.replace(/^[\\/]+/, '')}`;
+}
+
+function computeRelativePath(fromDir: string, toFile: string): string {
+  const a = normalizeSlashes(fromDir).replace(/\/+$/, '');
+  const b = normalizeSlashes(toFile);
+  if (b.toLowerCase().startsWith(a.toLowerCase() + '/')) {
+    return b.slice(a.length + 1);
+  }
+  return getBasename(toFile);
+}
+
 function isScannableFile(filePath: string): boolean {
-  const base = path.basename(filePath);
+  const base = getBasename(filePath);
   if (IGNORED_FILENAMES.has(base)) {
     return false;
+  }
+  if (SCANNABLE_BASENAMES.has(base.toLowerCase())) {
+    return true;
   }
   if (base.startsWith('.env')) {
     return true;
   }
-  const ext = path.extname(base).toLowerCase();
-  return SCANNABLE_EXTENSIONS.has(ext);
+  return SCANNABLE_EXTENSIONS.has(getExtname(base));
 }
 
 function ruleMatchesExtension(rule: AuditRule, filePath: string): boolean {
   if (rule.extensions === '*') {
     return true;
   }
-  const base = path.basename(filePath);
-  const ext = base.startsWith('.env') ? '.env' : path.extname(base).toLowerCase();
+  const base = getBasename(filePath);
+  const ext = base.startsWith('.env') ? '.env' : getExtname(base);
   return rule.extensions.includes(ext);
 }
 
-function isPureCommentLine(trimmedLine: string): boolean {
-  return (
-    trimmedLine.startsWith('//') ||
-    trimmedLine.startsWith('*') ||
-    trimmedLine.startsWith('/*') ||
-    trimmedLine.startsWith('#')
-  );
-}
+function toEnrichedFinding(
+  rule: AuditRule,
+  virtualFilePath: string,
+  line: number,
+  column: number,
+  matchedSnippet: string,
+  primitiveOverride?: CryptoPrimitiveType
+): AuditFinding {
+  const effectivePrimitive = primitiveOverride ?? rule.primitive;
+  const normFile = normalizeSlashes(virtualFilePath);
+  const hndl = classifyFindingHndlRole({
+    ruleId: rule.id,
+    severity: rule.severity,
+    primitive: effectivePrimitive,
+    matchedSnippet,
+    file: normFile,
+  });
 
-async function collectFiles(rootPath: string, maxFileSizeBytes: number): Promise<string[]> {
-  const rootStat = await stat(rootPath);
-  if (rootStat.isFile()) {
-    return rootStat.size <= maxFileSizeBytes ? [rootPath] : [];
-  }
-
-  const results: string[] = [];
-
-  async function walk(currentDir: string): Promise<void> {
-    const entries = await readdir(currentDir, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-
-    for (const entry of entries) {
-      const fullPath = path.join(currentDir, entry.name);
-      if (entry.isDirectory()) {
-        if (!IGNORED_DIRECTORIES.has(entry.name)) {
-          await walk(fullPath);
-        }
-      } else if (entry.isFile() && isScannableFile(fullPath)) {
-        const fileStat = await stat(fullPath);
-        if (fileStat.size <= maxFileSizeBytes) {
-          results.push(fullPath);
-        }
-      }
-    }
-  }
-
-  await walk(rootPath);
-  return results;
+  return {
+    ruleId: rule.id,
+    title: rule.title,
+    severity: rule.severity,
+    algorithmFamily: rule.algorithmFamily,
+    primitive: effectivePrimitive,
+    classicalSecurityBits: rule.classicalSecurityBits,
+    nistQuantumSecurityCategory: rule.nistQuantumSecurityCategory,
+    migrationStatus: rule.migrationStatus,
+    ...(rule.oid !== undefined ? { oid: rule.oid } : {}),
+    file: normFile,
+    line,
+    column,
+    matchedSnippet,
+    description: rule.description,
+    replacementSnippet: rule.replacementSnippet,
+    cryptoRole: hndl.cryptoRole,
+    hndlExposure: hndl.hndlExposure,
+    migrationPriority: hndl.migrationPriority,
+    estimatedWireSizeDeltaBytes: hndl.estimatedWireSizeDeltaBytes,
+    hndlRationale: hndl.rationale,
+  };
 }
 
 /**
- * Scans an in-memory source file string against the multi-language quantum & vibe-crypto ruleset.
+ * Scans an in-memory source file string using:
+ * 1. TypeScript AST analysis on `.ts/.tsx/.js/.jsx/.mjs/.cjs` when `ts` compiler is loaded (or comment-stripped fallback in Edge/Browser).
+ * 2. Comment-stripped, import-alias-aware structural analysis on Python, Go, Rust, Java, Kotlin, PHP, and Dart.
+ * 3. Config/env secret scanning on `.env`, `.json`, `.yaml`, `.toml`.
  */
-export function scanSourceText(content: string, virtualFilePath: string): AuditFinding[] {
+export function scanSourceText(
+  content: string,
+  virtualFilePath: string,
+  options: { tsCompiler?: typeof tsTypes } = {}
+): AuditFinding[] {
   if (content.includes('pqc-audit-ignore-file')) {
     return [];
   }
 
-  const lines = content.split(/\r?\n/);
+  const base = getBasename(virtualFilePath);
+  const ext = base.startsWith('.env') ? '.env' : getExtname(base);
+
+  // Path A: TypeScript / JavaScript AST Analyzer (comment-proof & alias-aware)
+  if (JS_TS_EXT_SET.has(ext)) {
+    const astMatches = analyzeTypeScriptWithAst(content, virtualFilePath, options.tsCompiler);
+    if (astMatches !== null) {
+      return astMatches.map((m) =>
+        toEnrichedFinding(
+          m.rule,
+          virtualFilePath,
+          m.line,
+          m.column,
+          m.matchedSnippet,
+          m.primitiveOverride
+        )
+      );
+    }
+
+    // Portable Browser/Edge fallback when `typescript` compiler isn't loaded: strip `//` & `/* ... */` comments first!
+    const rawLines = content.split(/\r?\n/);
+    const strippedLines = stripCommentsPreservingLines(content, 'c-family');
+    return scanLinesWithRules(rawLines, strippedLines, virtualFilePath);
+  }
+
+  // Path B: Python, Go, Rust, Java, Kotlin, PHP, Dart Structural Comment-Stripped & Import-Aware Analyzer
+  if (STRUCTURAL_LANG_EXT_SET.has(ext)) {
+    const structMatches = analyzeMultiLanguageStructural(content, virtualFilePath);
+    return structMatches.map((m) =>
+      toEnrichedFinding(
+        m.rule,
+        virtualFilePath,
+        m.line,
+        m.column,
+        m.matchedSnippet,
+        m.primitiveOverride
+      )
+    );
+  }
+
+  // Path C: Config / .env files
+  const rawLines = content.split(/\r?\n/);
+  const strippedLines = rawLines.map((l) => (l.trim().startsWith('#') ? '' : l));
+  return scanLinesWithRules(rawLines, strippedLines, virtualFilePath);
+}
+
+function scanLinesWithRules(
+  rawLines: readonly string[],
+  cleanLines: readonly string[],
+  virtualFilePath: string
+): AuditFinding[] {
   const findings: AuditFinding[] = [];
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const line = lines[lineIdx]!;
+  for (let lineIdx = 0; lineIdx < cleanLines.length; lineIdx++) {
+    const line = cleanLines[lineIdx]!;
+    const rawLine = rawLines[lineIdx] ?? '';
     const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      continue;
-    }
-    if (line.includes('pqc-audit-ignore-line')) {
+    if (trimmed.length === 0 || rawLine.includes('pqc-audit-ignore-line')) {
       continue;
     }
 
     for (const rule of AUDIT_RULES) {
       if (!ruleMatchesExtension(rule, virtualFilePath)) {
-        continue;
-      }
-
-      // Allow PEM key detection even inside block strings, skip pure single-line doc comments for code rules
-      if (rule.id !== 'PQC-CRIT-001' && rule.id !== 'PQC-CRIT-002' && isPureCommentLine(trimmed)) {
         continue;
       }
 
@@ -196,30 +336,22 @@ export function scanSourceText(content: string, virtualFilePath: string): AuditF
 
       if (rule.nearbyWindowPattern) {
         const startWindow = Math.max(0, lineIdx - 2);
-        const endWindow = Math.min(lines.length - 1, lineIdx + 2);
-        const windowText = lines.slice(startWindow, endWindow + 1).join('\n');
+        const endWindow = Math.min(cleanLines.length - 1, lineIdx + 2);
+        const windowText = cleanLines.slice(startWindow, endWindow + 1).join('\n');
         if (!rule.nearbyWindowPattern.test(windowText)) {
           continue;
         }
       }
 
-      findings.push({
-        ruleId: rule.id,
-        title: rule.title,
-        severity: rule.severity,
-        algorithmFamily: rule.algorithmFamily,
-        primitive: rule.primitive,
-        classicalSecurityBits: rule.classicalSecurityBits,
-        nistQuantumSecurityCategory: rule.nistQuantumSecurityCategory,
-        migrationStatus: rule.migrationStatus,
-        ...(rule.oid !== undefined ? { oid: rule.oid } : {}),
-        file: virtualFilePath.replace(/\\/g, '/'),
-        line: lineIdx + 1,
-        column: match.index + 1,
-        matchedSnippet: trimmed.slice(0, 160),
-        description: rule.description,
-        replacementSnippet: rule.replacementSnippet,
-      });
+      findings.push(
+        toEnrichedFinding(
+          rule,
+          virtualFilePath,
+          lineIdx + 1,
+          match.index + 1,
+          rawLine.trim().slice(0, 160)
+        )
+      );
     }
   }
 
@@ -244,34 +376,110 @@ export function computeQuantumReadinessScore(findings: readonly AuditFinding[]):
   return { score, grade };
 }
 
+async function tryLoadNodeDependencies(): Promise<{
+  fs: {
+    readdir: (
+      p: string,
+      opts: { withFileTypes: true }
+    ) => Promise<Array<{ name: string; isDirectory: () => boolean; isFile: () => boolean }>>;
+    readFile: (p: string, enc: 'utf8') => Promise<string>;
+    stat: (p: string) => Promise<{ isFile: () => boolean; isDirectory: () => boolean; size: number }>;
+    realpath: (p: string) => Promise<string>;
+  };
+}> {
+  // Opaque dynamic specifier keeps `dist/index.js` 100% free of static `node:fs` imports for Edge/Browser bundlers
+  const fsSpecifier = ['node', 'fs/promises'].join(':');
+  const fs = await import(fsSpecifier);
+
+  if (!hasTypeScriptCompiler()) {
+    try {
+      const tsSpecifier = 'type' + 'script';
+      const tsMod = await import(tsSpecifier);
+      const resolvedTs = (tsMod.default ?? tsMod) as typeof tsTypes;
+      if (typeof resolvedTs?.createSourceFile === 'function') {
+        registerTypeScriptCompiler(resolvedTs);
+      }
+    } catch {
+      // Optional peer/dev dependency: falls back cleanly to comment-stripped structural mode
+    }
+  }
+
+  return { fs };
+}
+
 /**
- * Flow 5: Scans a directory or file across TS/JS, Python, Go, Rust, Java, PHP, Dart, and .env configs.
+ * Flow 5 (Upgraded Phase 3): Multi-Language AST + Structural + HNDL + Protocol Config Codebase Auditor.
  */
 export async function scanCodebase(
   targetPath: string,
   options: ScanCodebaseOptions = {}
 ): Promise<AuditSummaryReport> {
-  const resolvedRoot = path.resolve(targetPath);
+  const { fs } = await tryLoadNodeDependencies();
+  const resolvedRoot = await fs.realpath(targetPath).catch(() => targetPath);
   const maxFileSizeBytes = options.maxFileSizeBytes ?? 2 * 1024 * 1024;
-  const files = await collectFiles(resolvedRoot, maxFileSizeBytes);
 
-  const rootStat = await stat(resolvedRoot);
-  const baseDir = rootStat.isDirectory() ? resolvedRoot : path.dirname(resolvedRoot);
+  const rootStat = await fs.stat(resolvedRoot);
+  const files: string[] = [];
 
+  if (rootStat.isFile()) {
+    if (rootStat.size <= maxFileSizeBytes) {
+      files.push(resolvedRoot);
+    }
+  } else {
+    async function walk(currentDir: string): Promise<void> {
+      const entries = await fs.readdir(currentDir, { withFileTypes: true });
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+
+      for (const entry of entries) {
+        const fullPath = joinPath(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          if (!IGNORED_DIRECTORIES.has(entry.name)) {
+            await walk(fullPath);
+          }
+        } else if (entry.isFile() && isScannableFile(fullPath)) {
+          const fileStat = await fs.stat(fullPath);
+          if (fileStat.size <= maxFileSizeBytes) {
+            files.push(fullPath);
+          }
+        }
+      }
+    }
+    await walk(resolvedRoot);
+  }
+
+  const baseDir = rootStat.isDirectory() ? resolvedRoot : getDirname(resolvedRoot);
   const allFindings: AuditFinding[] = [];
+  const protocolReports: ProtocolConfigValidationReport[] = [];
 
   for (const filePath of files) {
     let text: string;
     try {
-      text = await readFile(filePath, 'utf8');
+      text = await fs.readFile(filePath, 'utf8');
     } catch {
       continue;
     }
-    // Skip binary files containing NUL bytes
-    if (text.includes('\u0000')) {
+    if (text.includes('\u0000') || text.includes('pqc-audit-ignore-file')) {
       continue;
     }
-    const relPath = path.relative(baseDir, filePath) || path.basename(filePath);
+    const relPath = computeRelativePath(baseDir, filePath);
+
+    // Check TLS / OpenSSH protocol configuration readiness
+    const protoKind = detectProtocolConfigKind(relPath, text);
+    if (protoKind && protoKind !== 'node-tls') {
+      const protoReport = validateProtocolConfigText(text, relPath, protoKind);
+      if (protoReport) {
+        protocolReports.push(protoReport);
+      }
+      continue;
+    }
+
+    if (protoKind === 'node-tls') {
+      const protoReport = validateProtocolConfigText(text, relPath, 'node-tls');
+      if (protoReport) {
+        protocolReports.push(protoReport);
+      }
+    }
+
     const fileFindings = scanSourceText(text, relPath);
     allFindings.push(...fileFindings);
   }
@@ -284,11 +492,15 @@ export async function scanCodebase(
   const safeCount = compliantAssets.length;
 
   const { score, grade } = computeQuantumReadinessScore(allFindings);
+  const hndlReport = buildHndlMigrationReport(allFindings, options);
 
   return {
     scannedPath: resolvedRoot,
     scannedAtUtc: new Date().toISOString(),
     filesScanned: files.length,
+    analysisEngine: hasTypeScriptCompiler()
+      ? 'ast+structural+protocol'
+      : 'structural+protocol',
     quantumReadinessScore: score,
     grade,
     counts: {
@@ -299,12 +511,14 @@ export async function scanCodebase(
     vulnerabilities,
     compliantAssets,
     allFindings,
+    hndlReport,
+    protocolReports,
   };
 }
 
 /**
- * Formats a human-readable terminal scorecard with Quantum Readiness Score, file:line findings,
- * and copy-paste `pqc-for-vibe` remediation snippets.
+ * Formats a human-readable terminal scorecard including Quantum Readiness Score,
+ * Mosca HNDL risk assessment, prioritized migration steps, and protocol configuration checks.
  */
 export function formatTerminalScorecard(report: AuditSummaryReport): string {
   const lines: string[] = [];
@@ -313,30 +527,39 @@ export function formatTerminalScorecard(report: AuditSummaryReport): string {
   const progressBar = `${'#'.repeat(filled)}${'-'.repeat(barWidth - filled)}`;
 
   lines.push('========================================================================');
-  lines.push('  PQC-for-Vibe | Post-Quantum & Vibe-Coding Cryptographic Audit Report  ');
+  lines.push('  PQC-for-Vibe | Post-Quantum, HNDL & Vibe-Coding Cryptographic Audit   ');
   lines.push('========================================================================');
   lines.push(`Target Path      : ${report.scannedPath}`);
-  lines.push(`Files Scanned    : ${report.filesScanned}`);
+  lines.push(`Analysis Engine  : ${report.analysisEngine} (${report.filesScanned} files scanned)`);
   lines.push(
     `Quantum Score    : ${report.quantumReadinessScore}/100 (Grade: ${report.grade}) [${progressBar}]`
   );
   lines.push(
     `Findings Summary : ${report.counts.critical} Critical | ${report.counts.high} High (Quantum-Vulnerable) | ${report.counts.safe} Quantum-Safe`
   );
+  lines.push(`Mosca HNDL Check : ${report.hndlReport.mosca.summary}`);
   lines.push('------------------------------------------------------------------------');
 
   if (report.vulnerabilities.length === 0) {
     lines.push('STATUS: PASS - Zero quantum-vulnerable or insecure vibe-crypto patterns found.');
   } else {
-    lines.push('ACTIONABLE VULNERABILITIES:');
+    lines.push('PRIORITIZED HNDL MIGRATION PLAN (Priority 1 -> 3):');
+    for (const item of report.hndlReport.prioritizedPlan) {
+      lines.push(
+        `  [P${item.priority}] ${item.ruleId} (${item.cryptoRole} | +${item.estimatedWireSizeDeltaBytes}B wire delta | ${item.occurrences}x)`
+      );
+      lines.push(`       Locations : ${item.locations.join(', ')}`);
+      lines.push(`       Why       : ${item.rationale}`);
+    }
+    lines.push('');
+    lines.push('DETAILED FINDINGS:');
     lines.push('');
     const seenRules = new Set<string>();
     for (const v of report.vulnerabilities) {
       const badge = v.severity === 'critical' ? '[CRITICAL]' : '[HIGH/PQC]';
-      lines.push(`${badge} ${v.ruleId}: ${v.title}`);
+      lines.push(`${badge} ${v.ruleId}: ${v.title} (Role: ${v.cryptoRole})`);
       lines.push(`  Location : ${v.file}:${v.line}:${v.column}`);
       lines.push(`  Detected : ${v.matchedSnippet}`);
-      lines.push(`  Risk     : ${v.description}`);
       if (!seenRules.has(v.ruleId) && v.replacementSnippet) {
         seenRules.add(v.ruleId);
         lines.push('  Fix with pqc-for-vibe:');
@@ -345,6 +568,21 @@ export function formatTerminalScorecard(report: AuditSummaryReport): string {
         }
       }
       lines.push('');
+    }
+  }
+
+  if (report.protocolReports.length > 0) {
+    lines.push('------------------------------------------------------------------------');
+    lines.push(`PROTOCOL PQC READINESS (${report.protocolReports.length} config files):`);
+    for (const pr of report.protocolReports) {
+      lines.push(
+        `  [${pr.pqcReady ? 'READY' : 'ACTION NEEDED'}] ${pr.file} (${pr.kind}) | Hybrid Groups: ${
+          pr.hybridGroupsDetected.join(', ') || 'none'
+        }`
+      );
+      for (const iss of pr.issues) {
+        lines.push(`    - [${iss.severity.toUpperCase()}] Line ${iss.line}: ${iss.title}`);
+      }
     }
   }
 

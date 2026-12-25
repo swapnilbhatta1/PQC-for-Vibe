@@ -1,14 +1,14 @@
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import {
   AES_GCM_IV_BYTE_LENGTH,
   AES_GCM_TAG_BYTE_LENGTH,
-  ALG_ID_XWING_STREAM_AES256GCM,
   DEK_BYTE_LENGTH,
   DOMAIN_STREAM_KEK_V1,
   HKDF_SALT_BYTE_LENGTH,
+  HYBRID_KEM_SEED_BYTE_LENGTH,
   KEK_BYTE_LENGTH,
+  PQPK1_PUBLIC_KEY_PREFIX,
   PQV1_HEADER_BYTE_LENGTH,
   PQS1_MAGIC,
   STREAM_DEFAULT_CHUNK_BYTE_LENGTH,
@@ -16,14 +16,18 @@ import {
   STREAM_MIN_CHUNK_BYTE_LENGTH,
   WRAPPED_DEK_BYTE_LENGTH,
   XWING_CIPHERTEXT_BYTE_LENGTH,
-  XWING_PUBLIC_KEY_BYTE_LENGTH,
-  XWING_SECRET_KEY_BYTE_LENGTH,
+  type KemSuiteId,
 } from '../constants.js';
 import {
   PqcAuthenticationError,
   PqcInvalidArgumentError,
+  PqcKeyDisposedError,
   PqcKeyLengthError,
+  PqcPolicyViolationError,
 } from '../errors.js';
+import { isSecretKeyHandle } from '../keys/handle.js';
+import { isKeyProvider, type KeyProvider } from '../keys/provider.js';
+import { enforceKemSuitePolicy, type CryptoPolicy } from '../policy/crypto-policy.js';
 import {
   concatBytes,
   constantTimeEqual,
@@ -33,49 +37,75 @@ import {
   toBufferSource,
   zeroize,
 } from '../utils/encoding.js';
-import { computeKeyId, parsePqv1Header, serializePqv1Header } from '../utils/header.js';
+import { computeKeyId, formatKeyId, parsePqv1Header, serializePqv1Header } from '../utils/header.js';
 import type { DecryptionKeyCandidate } from './hybrid-vault.js';
+import {
+  getHybridKemSuiteByAlgId,
+  inferHybridKemSuiteFromPublicKey,
+  validateHybridKemPublicKey,
+  type HybridKemSuiteSpec,
+} from './kem-suites.js';
 
 const STREAM_KEK_INFO = encodeUtf8(DOMAIN_STREAM_KEK_V1);
 
-/**
- * Preamble length before chunk frames begin:
- * `header (53B) || kemCipherText (1120B) || wrappedDek (48B) = 1,221 bytes`
- */
+/** Default X-Wing preamble length before chunk frames begin (1,221 bytes) */
 export const PQS1_PREAMBLE_BYTE_LENGTH =
   PQV1_HEADER_BYTE_LENGTH + XWING_CIPHERTEXT_BYTE_LENGTH + WRAPPED_DEK_BYTE_LENGTH; // 1221
 
-const CHUNK_FRAME_HEADER_LENGTH = 5; // uint32BE(plainLen) (4B) || isFinal (1B)
+const CHUNK_FRAME_HEADER_LENGTH = 5;
 
 export interface EncryptStreamOptions {
   /** Plaintext bytes per AEAD frame (default: 65,536 = 64 KiB) */
   chunkByteLength?: number;
   /** Optional contextual AAD (e.g. `"room:med-91|file:mri-scan.dcm"`) */
   aadContext?: string | Uint8Array;
+  /** Optional Hybrid KEM suite (auto-inferred from public key length if omitted) */
+  suite?: KemSuiteId;
+  /** Optional `CryptoPolicy` */
+  policy?: Partial<CryptoPolicy>;
 }
 
 export interface DecryptStreamOptions {
   aadContext?: string | Uint8Array;
+  policy?: Partial<CryptoPolicy>;
 }
 
-function normalizeRecipientPublicKey(publicKey: Uint8Array | string): Uint8Array {
-  const bytes = typeof publicKey === 'string' ? fromBase64Url(publicKey) : publicKey;
-  if (!(bytes instanceof Uint8Array)) {
-    throw new PqcInvalidArgumentError('recipientPublicKey must be a Uint8Array or Base64URL string');
+function decodeStreamPublicKey(publicKey: Uint8Array | string): Uint8Array {
+  if (typeof publicKey === 'string') {
+    const raw = publicKey.startsWith(PQPK1_PUBLIC_KEY_PREFIX)
+      ? publicKey.slice(PQPK1_PUBLIC_KEY_PREFIX.length)
+      : publicKey;
+    return fromBase64Url(raw);
   }
-  if (bytes.length !== XWING_PUBLIC_KEY_BYTE_LENGTH) {
+  if (publicKey instanceof Uint8Array) {
+    return publicKey;
+  }
+  throw new PqcInvalidArgumentError('recipientPublicKey must be a Uint8Array, Base64URL string, or KeyProvider');
+}
+
+function extractStreamSeedBytes(item: DecryptionKeyCandidate): Uint8Array {
+  if (isSecretKeyHandle(item)) {
+    return item.useSecretBytes((b) => b.slice());
+  }
+  const raw = typeof item === 'object' && !(item instanceof Uint8Array) ? item.secretKey : item;
+  const bytes = typeof raw === 'string' ? fromBase64Url(raw) : raw;
+  if (!(bytes instanceof Uint8Array)) {
+    throw new PqcInvalidArgumentError('recipientSecretKey must be a Uint8Array, Base64URL string, SecretKeyHandle, or KeyProvider');
+  }
+  if (bytes.length !== HYBRID_KEM_SEED_BYTE_LENGTH) {
     throw new PqcKeyLengthError(
-      'X-Wing recipientPublicKey',
-      XWING_PUBLIC_KEY_BYTE_LENGTH,
+      'Hybrid KEM recipientSecretKey',
+      HYBRID_KEM_SEED_BYTE_LENGTH,
       bytes.length
     );
   }
-  return bytes;
+  return bytes.slice();
 }
 
 function resolveStreamSecretKey(
   keyOrRing: DecryptionKeyCandidate | readonly DecryptionKeyCandidate[],
-  targetKid: Uint8Array
+  targetKid: Uint8Array,
+  suiteSpec: HybridKemSuiteSpec
 ): Uint8Array {
   const candidates = Array.isArray(keyOrRing)
     ? (keyOrRing as readonly DecryptionKeyCandidate[])
@@ -85,30 +115,22 @@ function resolveStreamSecretKey(
     throw new PqcInvalidArgumentError('At least one decryption secret key must be provided');
   }
 
-  const normalized = candidates.map((item) => {
-    const raw =
-      typeof item === 'object' && !(item instanceof Uint8Array) ? item.secretKey : item;
-    const bytes = typeof raw === 'string' ? fromBase64Url(raw) : raw;
-    if (!(bytes instanceof Uint8Array)) {
-      throw new PqcInvalidArgumentError(
-        'recipientSecretKey must be a Uint8Array or Base64URL string'
-      );
-    }
-    if (bytes.length !== XWING_SECRET_KEY_BYTE_LENGTH) {
-      throw new PqcKeyLengthError(
-        'X-Wing recipientSecretKey',
-        XWING_SECRET_KEY_BYTE_LENGTH,
-        bytes.length
-      );
-    }
-    return bytes;
-  });
+  const normalized = candidates.map((item) => extractStreamSeedBytes(item));
 
-  for (const sk of normalized) {
-    const pk = ml_kem768_x25519.getPublicKey(sk);
+  for (let i = 0; i < normalized.length; i++) {
+    const sk = normalized[i]!;
+    const pk = suiteSpec.impl.getPublicKey(sk);
     if (constantTimeEqual(computeKeyId(pk), targetKid)) {
+      for (let j = 0; j < normalized.length; j++) {
+        if (j !== i) {
+          zeroize(normalized[j]);
+        }
+      }
       return sk;
     }
+  }
+  for (const sk of normalized) {
+    zeroize(sk);
   }
   throw new PqcAuthenticationError();
 }
@@ -135,19 +157,42 @@ function computeChunkAad(
 }
 
 /**
- * Chunked 64 KiB STREAM-AEAD hybrid encryption generator (`PQS1`).
- *
- * Encrypts arbitrarily large files or streams with constant ~1.2 KiB X-Wing KEM overhead
- * and bounded memory usage, preventing chunk reordering, truncation, and splice attacks.
+ * Chunked 64 KiB STREAM-AEAD hybrid encryption generator (`PQS1`) across Level 1, 3, and 5 KEM suites.
  */
 export async function* encryptStream(
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
-  recipientPublicKey: Uint8Array | string,
+  recipientPublicKeyOrProvider: Uint8Array | string | KeyProvider,
   options: EncryptStreamOptions = {}
 ): AsyncGenerator<Uint8Array, void, undefined> {
-  const pk = normalizeRecipientPublicKey(recipientPublicKey);
-  const chunkSize = options.chunkByteLength ?? STREAM_DEFAULT_CHUNK_BYTE_LENGTH;
+  let pk: Uint8Array;
+  let suiteSpec: HybridKemSuiteSpec;
 
+  if (isKeyProvider(recipientPublicKeyOrProvider)) {
+    const active = await recipientPublicKeyOrProvider.getActiveEncryptionPublicKey(options.suite);
+    pk = active.publicKey;
+    suiteSpec = inferHybridKemSuiteFromPublicKey(
+      pk,
+      options.suite ?? (active.metadata.suite as KemSuiteId)
+    );
+  } else {
+    pk = decodeStreamPublicKey(recipientPublicKeyOrProvider);
+    suiteSpec = inferHybridKemSuiteFromPublicKey(pk, options.suite);
+  }
+
+  validateHybridKemPublicKey(pk, suiteSpec);
+  const kid = computeKeyId(pk);
+
+  enforceKemSuitePolicy(
+    {
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      isHybrid: suiteSpec.isHybrid,
+      kidHex: formatKeyId(kid),
+    },
+    options.policy
+  );
+
+  const chunkSize = options.chunkByteLength ?? STREAM_DEFAULT_CHUNK_BYTE_LENGTH;
   if (
     !Number.isInteger(chunkSize) ||
     chunkSize < STREAM_MIN_CHUNK_BYTE_LENGTH ||
@@ -170,7 +215,6 @@ export async function* encryptStream(
   const wrapIv = randomBytes(AES_GCM_IV_BYTE_LENGTH);
   const noncePrefix = randomBytes(8);
 
-  // Store 8B noncePrefix || 4B uint32BE(chunkSize) inside the 12-byte payloadIv header slot
   const streamMeta12 = new Uint8Array(12);
   streamMeta12.set(noncePrefix, 0);
   new DataView(streamMeta12.buffer).setUint32(8, chunkSize, false);
@@ -180,14 +224,13 @@ export async function* encryptStream(
   let dekKey: CryptoKey | null = null;
 
   try {
-    const encapsulated = ml_kem768_x25519.encapsulate(pk);
+    const encapsulated = suiteSpec.impl.encapsulate(pk);
     sharedSecret = encapsulated.sharedSecret;
     kek = hkdf(sha256, sharedSecret, hkdfSalt, STREAM_KEK_INFO, KEK_BYTE_LENGTH);
 
-    const kid = computeKeyId(pk);
     const header = serializePqv1Header({
       magic: PQS1_MAGIC,
-      algId: ALG_ID_XWING_STREAM_AES256GCM,
+      algId: suiteSpec.streamAlgId,
       kid,
       hkdfSalt,
       wrapIv,
@@ -220,10 +263,8 @@ export async function* encryptStream(
       ['encrypt']
     );
 
-    // Zeroize raw key bytes as soon as non-extractable WebCrypto CryptoKey is imported
     zeroize(dek, kek, sharedSecret);
 
-    // Yield 1,221-byte stream preamble first
     yield concatBytes(header, encapsulated.cipherText, new Uint8Array(wrappedDekBuf));
 
     let pending: Uint8Array = new Uint8Array(0);
@@ -263,7 +304,6 @@ export async function* encryptStream(
       }
       pending = pending.length === 0 ? incoming : concatBytes(pending, incoming);
 
-      // Always keep at least 1 byte in `pending` so we know unambiguously which frame is final
       while (pending.length > chunkSize) {
         const slice = pending.subarray(0, chunkSize);
         yield await encryptFrame(slice, false);
@@ -271,7 +311,6 @@ export async function* encryptStream(
       }
     }
 
-    // Emit the authenticated terminal frame (even for 0-byte empty streams)
     yield await encryptFrame(pending, true);
   } finally {
     zeroize(dek, kek, sharedSecret);
@@ -279,14 +318,14 @@ export async function* encryptStream(
 }
 
 /**
- * Chunked STREAM-AEAD hybrid decryption generator (`PQS1`).
- *
- * Verifies every chunk's AES-256-GCM tag, monotonic chunk counter, contextual AAD,
- * and final-frame termination marker before yielding plaintext bytes.
+ * Chunked STREAM-AEAD hybrid decryption generator (`PQS1`) with `CryptoPolicy` & `KeyProvider` support.
  */
 export async function* decryptStream(
   encryptedSource: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
-  recipientSecretKey: DecryptionKeyCandidate | readonly DecryptionKeyCandidate[],
+  recipientSecretKeyOrProvider:
+    | DecryptionKeyCandidate
+    | readonly DecryptionKeyCandidate[]
+    | KeyProvider,
   options: DecryptStreamOptions = {}
 ): AsyncGenerator<Uint8Array, void, undefined> {
   const contextBytes =
@@ -305,6 +344,7 @@ export async function* decryptStream(
   let chunkIndex = 0;
   let sawFinalFrame = false;
 
+  let matchingSk: Uint8Array | null = null;
   let sharedSecret: Uint8Array | null = null;
   let kek: Uint8Array | null = null;
   let dekBytes: Uint8Array | null = null;
@@ -319,15 +359,31 @@ export async function* decryptStream(
       }
       buffer = buffer.length === 0 ? incoming.slice() : concatBytes(buffer, incoming);
 
-      if (!preambleParsed && buffer.length >= PQS1_PREAMBLE_BYTE_LENGTH) {
+      if (!preambleParsed && buffer.length >= PQV1_HEADER_BYTE_LENGTH) {
         let parsed;
+        let suiteSpec: HybridKemSuiteSpec;
         try {
-          parsed = parsePqv1Header(buffer, PQS1_MAGIC, ALG_ID_XWING_STREAM_AES256GCM);
+          parsed = parsePqv1Header(buffer, PQS1_MAGIC, null);
+          suiteSpec = getHybridKemSuiteByAlgId(parsed.algId, true);
         } catch {
           throw new PqcAuthenticationError();
         }
 
-        const matchingSk = resolveStreamSecretKey(recipientSecretKey, parsed.kid);
+        const preambleLength =
+          PQV1_HEADER_BYTE_LENGTH + suiteSpec.cipherTextBytes + WRAPPED_DEK_BYTE_LENGTH;
+        if (buffer.length < preambleLength) {
+          continue;
+        }
+
+        enforceKemSuitePolicy(
+          {
+            suite: suiteSpec.id,
+            nistLevel: suiteSpec.nistLevel,
+            isHybrid: suiteSpec.isHybrid,
+            kidHex: parsed.kidHex,
+          },
+          options.policy
+        );
 
         rawHeader = parsed.rawHeader;
         noncePrefix = parsed.payloadIv.slice(0, 8);
@@ -346,15 +402,28 @@ export async function* decryptStream(
 
         const kemCt = buffer.subarray(
           PQV1_HEADER_BYTE_LENGTH,
-          PQV1_HEADER_BYTE_LENGTH + XWING_CIPHERTEXT_BYTE_LENGTH
+          PQV1_HEADER_BYTE_LENGTH + suiteSpec.cipherTextBytes
         );
         const wrappedDek = buffer.subarray(
-          PQV1_HEADER_BYTE_LENGTH + XWING_CIPHERTEXT_BYTE_LENGTH,
-          PQS1_PREAMBLE_BYTE_LENGTH
+          PQV1_HEADER_BYTE_LENGTH + suiteSpec.cipherTextBytes,
+          preambleLength
         );
 
         try {
-          sharedSecret = ml_kem768_x25519.decapsulate(kemCt, matchingSk);
+          if (isKeyProvider(recipientSecretKeyOrProvider)) {
+            sharedSecret = await recipientSecretKeyOrProvider.decapsulateWithKid(
+              parsed.kidHex,
+              kemCt
+            );
+          } else {
+            matchingSk = resolveStreamSecretKey(
+              recipientSecretKeyOrProvider,
+              parsed.kid,
+              suiteSpec
+            );
+            sharedSecret = suiteSpec.impl.decapsulate(kemCt, matchingSk);
+          }
+
           kek = hkdf(sha256, sharedSecret, parsed.hkdfSalt, STREAM_KEK_INFO, KEK_BYTE_LENGTH);
 
           const kekKey = await globalThis.crypto.subtle.importKey(
@@ -382,19 +451,26 @@ export async function* decryptStream(
             false,
             ['decrypt']
           );
-        } catch {
+        } catch (err) {
+          if (
+            err instanceof PqcPolicyViolationError ||
+            err instanceof PqcKeyLengthError ||
+            err instanceof PqcInvalidArgumentError ||
+            err instanceof PqcKeyDisposedError
+          ) {
+            throw err;
+          }
           throw new PqcAuthenticationError();
         } finally {
-          zeroize(dekBytes, kek, sharedSecret);
+          zeroize(matchingSk, dekBytes, kek, sharedSecret);
         }
 
-        buffer = buffer.slice(PQS1_PREAMBLE_BYTE_LENGTH);
+        buffer = buffer.slice(preambleLength);
         preambleParsed = true;
       }
 
       while (preambleParsed && buffer.length >= CHUNK_FRAME_HEADER_LENGTH) {
         if (sawFinalFrame) {
-          // Trailing bytes after the authenticated final frame = splice attack!
           throw new PqcAuthenticationError();
         }
 
@@ -447,48 +523,42 @@ export async function* decryptStream(
         }
 
         const plainChunk = new Uint8Array(plainBuf);
-        if (plainChunk.length > 0 || isFinal) {
-          if (plainChunk.length > 0) {
-            yield plainChunk;
-          }
+        if (plainChunk.length > 0) {
+          yield plainChunk;
         }
       }
     }
 
     if (!preambleParsed || !sawFinalFrame || buffer.length !== 0) {
-      // Early truncation or leftover unauthenticated bytes
       throw new PqcAuthenticationError();
     }
   } finally {
-    zeroize(dekBytes, kek, sharedSecret);
+    zeroize(matchingSk, dekBytes, kek, sharedSecret);
   }
 }
 
-/**
- * Convenience helper to encrypt a multi-megabyte buffer via chunked `PQS1` STREAM-AEAD.
- */
 export async function encryptLargePayload(
   payload: Uint8Array,
-  recipientPublicKey: Uint8Array | string,
+  recipientPublicKeyOrProvider: Uint8Array | string | KeyProvider,
   options: EncryptStreamOptions = {}
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
-  for await (const frame of encryptStream([payload], recipientPublicKey, options)) {
+  for await (const frame of encryptStream([payload], recipientPublicKeyOrProvider, options)) {
     chunks.push(frame);
   }
   return concatBytes(...chunks);
 }
 
-/**
- * Convenience helper to decrypt a chunked `PQS1` STREAM-AEAD payload back into a single Uint8Array.
- */
 export async function decryptLargePayload(
   encryptedPayload: Uint8Array,
-  recipientSecretKey: DecryptionKeyCandidate | readonly DecryptionKeyCandidate[],
+  recipientSecretKeyOrProvider:
+    | DecryptionKeyCandidate
+    | readonly DecryptionKeyCandidate[]
+    | KeyProvider,
   options: DecryptStreamOptions = {}
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
-  for await (const plain of decryptStream([encryptedPayload], recipientSecretKey, options)) {
+  for await (const plain of decryptStream([encryptedPayload], recipientSecretKeyOrProvider, options)) {
     chunks.push(plain);
   }
   return concatBytes(...chunks);

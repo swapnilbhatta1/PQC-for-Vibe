@@ -15,6 +15,7 @@ cbom.json
 .env
 .env.*
 !.env.example
+.pqc/
 *.pem
 *.key
 

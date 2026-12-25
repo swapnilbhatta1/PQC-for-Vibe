@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    name: Verify Cryptographic Suite (Node ${{ matrix.node-version }})
+    name: Verify Cryptographic & Lab Suite (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -34,11 +34,29 @@ jobs:
       - name: Run lint & strict typecheck
         run: npm run lint && npm run typecheck
 
-      - name: Run Vitest unit, KAT, & tamper test suite
+      - name: Run full Vitest suite (v1.0 compat + policy/keys + AST/HNDL + Lab)
         run: npm test
 
-      - name: Build ESM, CJS, declarations, and CLI bundle
+      - name: Run dedicated PQC Testing Lab (NIST ACVP KATs, Wycheproof, fast-check fuzzing)
+        run: npm run test:lab
+
+      - name: Build ESM, CJS, declarations, core/node subpaths, and CLI bundle
         run: npm run build
 
-      - name: Self-audit repository for quantum readiness
+      - name: Verify Browser/Edge bundle purity (zero node:fs / node:path / node:child_process in dist/index.js)
+        run: |
+          node --input-type=module -e "
+            import { readFileSync } from 'node:fs';
+            for (const target of ['dist/index.js', 'dist/core.js']) {
+              const code = readFileSync(target, 'utf8');
+              for (const forbidden of ['node:fs', 'node:path', 'node:child_process']) {
+                if (code.includes(forbidden)) {
+                  throw new Error(target + ' contains forbidden Node import: ' + forbidden);
+                }
+              }
+            }
+            console.log('Edge/Browser bundle purity verified.');
+          "
+
+      - name: Self-audit repository for quantum & HNDL readiness
         run: node ./dist/cli.js audit ./src --strict

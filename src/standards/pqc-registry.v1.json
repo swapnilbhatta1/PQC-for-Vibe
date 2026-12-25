@@ -1,0 +1,259 @@
+{
+  "registryVersion": "1.0.0",
+  "lastUpdated": "2026-12-25",
+  "standards": [
+    {
+      "id": "FIPS-203",
+      "title": "Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)",
+      "authority": "NIST",
+      "status": "finalized",
+      "publishedDate": "2024-08-13",
+      "securityCategories": [1, 3, 5],
+      "parameterSets": [
+        {
+          "name": "ML-KEM-512",
+          "securityCategory": 1,
+          "publicKeyBytes": 800,
+          "secretKeyBytes": 1632,
+          "ciphertextOrSigBytes": 768
+        },
+        {
+          "name": "ML-KEM-768",
+          "securityCategory": 3,
+          "publicKeyBytes": 1184,
+          "secretKeyBytes": 2400,
+          "ciphertextOrSigBytes": 1088
+        },
+        {
+          "name": "ML-KEM-1024",
+          "securityCategory": 5,
+          "publicKeyBytes": 1568,
+          "secretKeyBytes": 3168,
+          "ciphertextOrSigBytes": 1568
+        }
+      ],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "ML-KEM-768 is enabled by default via the X-Wing hybrid suite (algId=0x01) and NIST P-256 hybrid (algId=0x03). ML-KEM-512 (algId=0x02) and ML-KEM-1024 (algId=0x04, 0x05) are supported as opt-in hybrid suites and pure-PQC primitives in pqc-for-vibe/core with strict FIPS 203 Section 7.2 modulus checks."
+    },
+    {
+      "id": "FIPS-204",
+      "title": "Module-Lattice-Based Digital Signature Standard (ML-DSA)",
+      "authority": "NIST",
+      "status": "finalized",
+      "publishedDate": "2024-08-13",
+      "securityCategories": [2, 3, 5],
+      "parameterSets": [
+        {
+          "name": "ML-DSA-44",
+          "securityCategory": 2,
+          "publicKeyBytes": 1312,
+          "secretKeyBytes": 2560,
+          "ciphertextOrSigBytes": 2420
+        },
+        {
+          "name": "ML-DSA-65",
+          "securityCategory": 3,
+          "publicKeyBytes": 1952,
+          "secretKeyBytes": 4032,
+          "ciphertextOrSigBytes": 3309
+        },
+        {
+          "name": "ML-DSA-87",
+          "securityCategory": 5,
+          "publicKeyBytes": 2592,
+          "secretKeyBytes": 4896,
+          "ciphertextOrSigBytes": 4627
+        }
+      ],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "ML-DSA-65 paired with Ed25519 (ed25519-ml-dsa-65) is the default signature suite for pqcSign, pqcToken, pqcWebhook, and pqcLicense with mandatory FIPS 204 domain-separation context strings and Strict AND-Verification. ML-DSA-44, ECDSA-P256+ML-DSA-65, and ML-DSA-87 are supported as opt-in suites."
+    },
+    {
+      "id": "FIPS-205",
+      "title": "Stateless Hash-Based Digital Signature Standard (SLH-DSA)",
+      "authority": "NIST",
+      "status": "finalized",
+      "publishedDate": "2024-08-13",
+      "securityCategories": [1, 3, 5],
+      "parameterSets": [
+        {
+          "name": "SLH-DSA-SHA2-128s",
+          "securityCategory": 1,
+          "publicKeyBytes": 32,
+          "secretKeyBytes": 64,
+          "ciphertextOrSigBytes": 7856
+        },
+        {
+          "name": "SLH-DSA-SHAKE-128f",
+          "securityCategory": 1,
+          "publicKeyBytes": 32,
+          "secretKeyBytes": 64,
+          "ciphertextOrSigBytes": 17088
+        },
+        {
+          "name": "SLH-DSA-SHA2-192s",
+          "securityCategory": 3,
+          "publicKeyBytes": 48,
+          "secretKeyBytes": 96,
+          "ciphertextOrSigBytes": 16224
+        },
+        {
+          "name": "SLH-DSA-SHA2-256s",
+          "securityCategory": 5,
+          "publicKeyBytes": 64,
+          "secretKeyBytes": 128,
+          "ciphertextOrSigBytes": 29792
+        }
+      ],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "All 12 SHA2 and SHAKE parameter sets (128s/f, 192s/f, 256s/f) are implemented in pqcArchivalSign (paired with Ed25519) and pqc-for-vibe/core. Security relies solely on hash-function preimage and collision resistance without lattice assumptions."
+    },
+    {
+      "id": "FIPS-206-DRAFT",
+      "title": "FFT over NTRU-Lattice-Based Digital Signature Algorithm (FN-DSA / Falcon)",
+      "authority": "NIST",
+      "status": "draft",
+      "publishedDate": "pending",
+      "securityCategories": [1, 5],
+      "parameterSets": [
+        {
+          "name": "FN-DSA-512",
+          "securityCategory": 1,
+          "publicKeyBytes": 897,
+          "secretKeyBytes": 1281,
+          "ciphertextOrSigBytes": 666
+        },
+        {
+          "name": "FN-DSA-1024",
+          "securityCategory": 5,
+          "publicKeyBytes": 1793,
+          "secretKeyBytes": 2305,
+          "ciphertextOrSigBytes": 1280
+        }
+      ],
+      "implementationStatusInRepo": "intentionally_excluded",
+      "notes": "Intentionally excluded from production suites: NIST FIPS 206 has not reached finalized publication, and Falcon's signing algorithm relies on 64-bit IEEE-754 floating-point discrete Gaussian sampling over FFT trees, creating severe timing and precision side-channel risks in JIT-compiled JavaScript runtimes."
+    },
+    {
+      "id": "NIST-IR-8547",
+      "title": "Transition to Post-Quantum Cryptography Standards",
+      "authority": "NIST",
+      "status": "deprecated_2030",
+      "publishedDate": "2024-11-12",
+      "securityCategories": [0],
+      "parameterSets": [],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "Establishes the official U.S. federal and industry migration schedule: 112-bit and classical Shor-vulnerable public-key algorithms (RSA-2048/3072, ECDSA P-256/P-384, Ed25519 standalone, ECDH X25519/P-256 standalone, DH, DSA) are deprecated after 2030 and disallowed after 2035."
+    },
+    {
+      "id": "NIST-SP-800-227",
+      "title": "Recommendations for Key-Encapsulation Mechanisms",
+      "authority": "NIST",
+      "status": "finalized",
+      "publishedDate": "2025-09-01",
+      "securityCategories": [1, 3, 5],
+      "parameterSets": [],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "Defines secure KEM usage, Fujisaki-Okamoto implicit-rejection oracle handling, and classical + post-quantum hybrid key combiner requirements."
+    },
+    {
+      "id": "CNSA-2.0",
+      "title": "Commercial National Security Algorithm Suite 2.0",
+      "authority": "CNSA",
+      "status": "finalized",
+      "publishedDate": "2022-09-07",
+      "securityCategories": [5],
+      "parameterSets": [],
+      "implementationStatusInRepo": "supported_opt_in",
+      "notes": "Mandates NIST Category 5 post-quantum parameters (ML-KEM-1024, ML-DSA-87), AES-256, and SHA-384/SHA-512 for national security systems. Enforced via CNSA_2_0_CRYPTO_POLICY and suites ml-kem-1024-p384 / ed25519-ml-dsa-87."
+    },
+    {
+      "id": "IETF-XWING",
+      "title": "X-Wing: General-Purpose Hybrid Post-Quantum KEM (draft-connolly-cfrg-xwing-kem)",
+      "authority": "IETF",
+      "status": "draft",
+      "publishedDate": "2024-05-01",
+      "securityCategories": [3],
+      "parameterSets": [
+        {
+          "name": "X-Wing (ML-KEM-768 + X25519)",
+          "securityCategory": 3,
+          "publicKeyBytes": 1216,
+          "secretKeyBytes": 32,
+          "ciphertextOrSigBytes": 1120
+        }
+      ],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "Combines finalized FIPS 203 ML-KEM-768 with RFC 7748 X25519 via SHA3-256 binding both shared secrets and the X25519 ephemeral ciphertext and recipient public key."
+    },
+    {
+      "id": "IETF-TLS-ECDHE-MLKEM",
+      "title": "Hybrid Key Exchange in TLS 1.3 (draft-ietf-tls-ecdhe-mlkem)",
+      "authority": "IETF",
+      "status": "draft",
+      "publishedDate": "2025-02-01",
+      "securityCategories": [3, 5],
+      "parameterSets": [],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "Standardizes TLS 1.3 hybrid named groups X25519MLKEM768 (0x11EC), SecP256r1MLKEM768 (0x11EB), and SecP384r1MLKEM1024 (0x11ED). Audited in server configs by pqc-audit protocol-config validator."
+    },
+    {
+      "id": "IETF-LAMPS-PQ-COMPOSITE-SIGS",
+      "title": "Composite ML-DSA for X.509 PKI and CMS (draft-ietf-lamps-pq-composite-sigs)",
+      "authority": "IETF",
+      "status": "draft",
+      "publishedDate": "2025-03-01",
+      "securityCategories": [2, 3, 5],
+      "parameterSets": [],
+      "implementationStatusInRepo": "supported_default",
+      "notes": "Guides domain-separated composite verification where both classical (Ed25519 / ECDSA) and post-quantum (ML-DSA) components must verify simultaneously (Strict AND-Verification)."
+    }
+  ],
+  "classicalDeprecationTimelines": [
+    {
+      "algorithm": "RSA-2048",
+      "vulnerableTo": "Shor's Quantum Factoring Algorithm",
+      "hndlRisk": "critical_for_encryption",
+      "deprecatedYear": 2030,
+      "disallowedYear": 2035,
+      "authorityReference": "NIST-IR-8547",
+      "recommendedReplacement": "pqcVault ('x-wing') for encryption; pqcSign / pqcToken ('ed25519-ml-dsa-65') for signatures"
+    },
+    {
+      "algorithm": "RSA-3072 / RSA-4096",
+      "vulnerableTo": "Shor's Quantum Factoring Algorithm",
+      "hndlRisk": "critical_for_encryption",
+      "deprecatedYear": 2030,
+      "disallowedYear": 2035,
+      "authorityReference": "NIST-IR-8547",
+      "recommendedReplacement": "pqcVault ('ml-kem-1024-x25519') or pqcArchivalSign ('ed25519-slh-dsa-sha2-256s')"
+    },
+    {
+      "algorithm": "ECDH (X25519 / P-256 / P-384 / secp256k1 standalone)",
+      "vulnerableTo": "Shor's Elliptic-Curve Discrete Logarithm Algorithm",
+      "hndlRisk": "critical_for_encryption",
+      "deprecatedYear": 2030,
+      "disallowedYear": 2035,
+      "authorityReference": "NIST-IR-8547",
+      "recommendedReplacement": "pqcVault ('x-wing', 'ml-kem-768-p256', or 'ml-kem-1024-p384')"
+    },
+    {
+      "algorithm": "ECDSA / EdDSA (ES256 / ES384 / Ed25519 / secp256k1 standalone)",
+      "vulnerableTo": "Shor's Elliptic-Curve Discrete Logarithm Algorithm",
+      "hndlRisk": "horizon_forgery_only",
+      "deprecatedYear": 2030,
+      "disallowedYear": 2035,
+      "authorityReference": "NIST-IR-8547",
+      "recommendedReplacement": "pqcSign / pqcToken ('ed25519-ml-dsa-65' or 'p256-ml-dsa-65')"
+    },
+    {
+      "algorithm": "Finite-Field DH / DSA",
+      "vulnerableTo": "Shor's Discrete Logarithm Algorithm",
+      "hndlRisk": "critical_for_encryption",
+      "deprecatedYear": 2030,
+      "disallowedYear": 2035,
+      "authorityReference": "NIST-IR-8547",
+      "recommendedReplacement": "pqcVault ('x-wing') and pqcSign ('ed25519-ml-dsa-65')"
+    }
+  ]
+}

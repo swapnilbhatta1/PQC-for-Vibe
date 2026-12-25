@@ -1,10 +1,6 @@
 import { randomBytes, toHex } from '../utils/encoding.js';
 import type { AuditFinding, AuditSummaryReport } from './scanner.js';
 
-/**
- * CycloneDX v1.6 Cryptographic Bill of Materials (CBOM) Data Model.
- * Compliant with OWASP CycloneDX 1.6 `cryptographic-asset` & `cryptoProperties` schema.
- */
 export interface CycloneDxCbomComponent {
   type: 'cryptographic-asset';
   'bom-ref': string;
@@ -88,19 +84,18 @@ function formatUuidV4(): string {
 }
 
 /**
- * Generates a CycloneDX v1.6 Cryptographic Bill of Materials (`cbom.json`) from an `AuditSummaryReport`.
- * Groups occurrences by `(ruleId, algorithmFamily)` and attaches NIST Quantum Security Categories
- * and migration compliance metadata for enterprise, SaaS, and fintech audits.
+ * Generates an OWASP CycloneDX v1.6 Cryptographic Bill of Materials (`cbom.json`)
+ * enriched with Mosca HNDL exposure classification, migration priority, and wire-size deltas.
  */
 export function generateCycloneDxCbom(
   report: AuditSummaryReport,
   projectName: string = 'audited-workspace',
-  toolVersion: string = '1.0.0'
+  toolVersion: string = '1.3.0'
 ): CycloneDxCbomDocument {
   const groupedFindings = new Map<string, AuditFinding[]>();
 
   for (const finding of report.allFindings) {
-    const key = `${finding.ruleId}::${finding.algorithmFamily}`;
+    const key = `${finding.ruleId}::${finding.algorithmFamily}::${finding.cryptoRole}`;
     const bucket = groupedFindings.get(key);
     if (bucket) {
       bucket.push(finding);
@@ -148,6 +143,19 @@ export function generateCycloneDxCbom(
       properties: [
         { name: 'pqc-vibe:ruleId', value: representative.ruleId },
         { name: 'pqc-vibe:migrationStatus', value: representative.migrationStatus },
+        { name: 'pqc-vibe:cryptoRole', value: representative.cryptoRole },
+        { name: 'pqc-vibe:hndlExposure', value: representative.hndlExposure },
+        {
+          name: 'pqc-vibe:migrationPriority',
+          value:
+            representative.migrationPriority !== null
+              ? String(representative.migrationPriority)
+              : 'none',
+        },
+        {
+          name: 'pqc-vibe:estimatedWireSizeDeltaBytes',
+          value: String(representative.estimatedWireSizeDeltaBytes),
+        },
         {
           name: 'pqc-vibe:nistIr8547Compliant',
           value: representative.severity === 'safe' ? 'true' : 'false',
@@ -168,7 +176,7 @@ export function generateCycloneDxCbom(
             method: 'other',
           },
         ],
-        description: `${representative.title}: ${representative.description}`,
+        description: `${representative.title} [${representative.cryptoRole}]: ${representative.description}`,
         recommendation:
           representative.replacementSnippet ||
           'Migrate to hybrid NIST FIPS 203/204/205 primitives via pqc-for-vibe.',
@@ -202,6 +210,11 @@ export function generateCycloneDxCbom(
         { name: 'pqc-vibe:quantumReadinessScore', value: String(report.quantumReadinessScore) },
         { name: 'pqc-vibe:grade', value: report.grade },
         { name: 'pqc-vibe:filesScanned', value: String(report.filesScanned) },
+        { name: 'pqc-vibe:analysisEngine', value: report.analysisEngine },
+        {
+          name: 'pqc-vibe:moscaHndlWindowBreached',
+          value: String(report.hndlReport?.mosca.hndlWindowBreached ?? true),
+        },
       ],
     },
     components,

@@ -66,6 +66,12 @@ const CODE_EXTENSIONS = [
 
 const JS_TS_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'] as const;
 
+const SECURITY_CONTEXT_SUBWORD_REGEX =
+  /(?:(?<=^|[^A-Za-z0-9])(?:[Tt]oken|[Ss]ecret|[Kk]ey|[Nn]once|[Oo]tp|[Ss]alt|[Ii]v|[Ss]ession|[Aa]uth|[Ll]icense|[Cc]oupon|[Vv]oucher|[Pp]assword|[Ii]d)(?=$|[^A-Za-z0-9]|[A-Z])|(?<=^|[^A-Za-z0-9])(?:TOKEN|SECRET|KEY|NONCE|OTP|SALT|IV|SESSION|AUTH|LICENSE|COUPON|VOUCHER|PASSWORD|ID)(?=$|[^A-Za-z0-9])|(?<=[a-z0-9])(?:Token|Secret|Key|Nonce|Otp|Salt|Iv|Session|Auth|License|Coupon|Voucher|Password|Id)(?=$|[^A-Za-z0-9]|[A-Z])|(?<=[a-z0-9])(?:TOKEN|SECRET|KEY|NONCE|OTP|SALT|IV|SESSION|AUTH|LICENSE|COUPON|VOUCHER|PASSWORD|ID)(?=$|[^A-Za-z0-9]))/;
+
+const PASSWORD_CONTEXT_SUBWORD_REGEX =
+  /(?:(?<=^|[^A-Za-z0-9])(?:[Pp]assword|[Pp]asswd|[Pp]wd|[Pp]assphrase|[Pp]in|[Cc]redential|[Aa]uth)(?=$|[^A-Za-z0-9]|[A-Z])|(?<=^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|PWD|PASSPHRASE|PIN|CREDENTIAL|AUTH)(?=$|[^A-Za-z0-9])|(?<=[a-z0-9])(?:Password|Passwd|Pwd|Passphrase|Pin|Credential|Auth)(?=$|[^A-Za-z0-9]|[A-Z])|(?<=[a-z0-9])(?:PASSWORD|PASSWD|PWD|PASSPHRASE|PIN|CREDENTIAL|AUTH)(?=$|[^A-Za-z0-9]))/;
+
 export const AUDIT_RULES: readonly AuditRule[] = [
   // =========================================================================
   // CRITICAL: Immediate Vibe-Coding Exploits & Secret Leaks
@@ -117,8 +123,7 @@ const secretKey = process.env.PQC_SIGNING_SECRET_KEY!;`,
     migrationStatus: 'immediate-remediation-required',
     extensions: JS_TS_EXTENSIONS,
     pattern: /\bMath\.random\s*\(\s*\)/,
-    nearbyWindowPattern:
-      /\b(?:token|secret|key|nonce|otp|salt|iv|session|auth|license|coupon|voucher|password|id)\b/i,
+    nearbyWindowPattern: SECURITY_CONTEXT_SUBWORD_REGEX,
     description:
       'Math.random() is a non-cryptographic PRNG (XorShift128+) whose internal state can be recovered from a few outputs.',
     replacementSnippet: `import { randomBytes, toBase64Url } from 'pqc-for-vibe';
@@ -189,8 +194,8 @@ const envelope = await pqcVault.encrypt(data, process.env.PQC_VAULT_PUBLIC_KEY!)
     migrationStatus: 'immediate-remediation-required',
     extensions: CODE_EXTENSIONS,
     pattern:
-      /(?:createHash\s*\(\s*["'](?:md5|sha1)["']\s*\)|hashlib\.(?:md5|sha1)\s*\(|MessageDigest\.getInstance\s*\(\s*["'](?:MD5|SHA-?1)["']\s*\)|\b(?:md5|sha1)\s*\(\s*\$?(?:password|pass|pwd|secret))/i,
-    nearbyWindowPattern: /\b(?:password|passwd|pwd|passphrase|pin|credential|auth)\b/i,
+      /(?:createHash\s*\(\s*["'](?:md5|sha1)["']\s*\)|hashlib\.(?:md5|sha1)\s*\(|MessageDigest\.getInstance\s*\(\s*["'](?:MD5|SHA-?1)["']\s*\)|\b(?:md5|sha1)\s*\(\s*\$[A-Za-z_][A-Za-z0-9_]*)/i,
+    nearbyWindowPattern: PASSWORD_CONTEXT_SUBWORD_REGEX,
     description:
       'MD5 and SHA-1 are broken fast hashes vulnerable to multi-billion-hash/sec GPU cracking and collision attacks.',
     replacementSnippet: `import { pqcPassphraseVault } from 'pqc-for-vibe';
@@ -269,7 +274,7 @@ const cipher = await pqcVault.encrypt(secretPayload, recipientPublicKey);`,
     migrationStatus: 'migrate-by-2030-nist-ir-8547',
     extensions: ['.py', '.go', '.rs', '.java', '.kt', '.php', '.dart'],
     pattern:
-      /\b(?:rsa\.generate_private_key|rsa\.newkeys|Crypto\.PublicKey\.RSA|ec\.SECP(?:256R1|256K1|384R1)|rsa\.GenerateKey|ecdsa\.GenerateKey|elliptic\.P(?:224|256|384|521)|RsaPrivateKey::new|p256::ecdsa|k256::ecdsa|KeyPairGenerator\.getInstance\s*\(\s*["'](?:RSA|EC|DSA|DH)["']|OPENSSL_KEYTYPE_(?:RSA|EC|DSA|DH)|RSAPrivateKey|ECPrivateKey)\b/,
+      /\b(?:rsa\.generate_private_key|rsa\.newkeys|Crypto\.PublicKey\.RSA|ec\.SECP(?:256R1|256K1|384R1)|rsa\.GenerateKey|ecdsa\.GenerateKey|elliptic\.P(?:224|256|384|521)|RsaPrivateKey::new|p256::ecdsa|k256::ecdsa|KeyPairGenerator\.getInstance\s*\(\s*["'](?:RSA|EC|DSA|DH)["']|KeyAgreement\.getInstance\s*\(\s*["'](?:ECDH|DH)["']|OPENSSL_KEYTYPE_(?:RSA|EC|DSA|DH)\b|RSAPrivateKey\b|ECPrivateKey\b)/,
     description:
       'Backend RSA or elliptic-curve public-key cryptography detected without NIST FIPS 203/204/205 hybridization.',
     replacementSnippet: `# See references/python-recipes.md for drop-in liboqs + cryptography X-Wing & ML-DSA-65 hybrid recipes:
@@ -290,7 +295,7 @@ const cipher = await pqcVault.encrypt(secretPayload, recipientPublicKey);`,
     description:
       'Pre-standard Round 3 Kyber/Dilithium draft libraries are wire-incompatible with finalized NIST FIPS 203/204, often lack Fujisaki-Okamoto implicit-rejection timing fixes, and suffer from KyberSlash division side-channels.',
     replacementSnippet: `import { pqcVault, pqcSign } from 'pqc-for-vibe';
-// Built on audited @noble/post-quantum finalized NIST FIPS 203 (ML-KEM-768) & FIPS 204 (ML-DSA-65)`,
+// Built on ACVP KAT-verified @noble/post-quantum finalized NIST FIPS 203 (ML-KEM-768) & FIPS 204 (ML-DSA-65)`,
   },
 
   // =========================================================================

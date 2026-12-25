@@ -4,20 +4,27 @@ import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { generateCycloneDxCbom } from '../audit/cbom.js';
+import { validateProtocolConfigText } from '../audit/protocol-config.js';
 import { formatTerminalScorecard, scanCodebase } from '../audit/scanner.js';
+import type { ArchivalSuiteId, KemSuiteId, SignatureSuiteId } from '../constants.js';
+import {
+  provisionZeroLeakKeyFile,
+  writeAtomic0600File,
+} from '../keys/file-provider.js';
 import { resolvePackageRoot, startMcpServer } from '../mcp/server.js';
 import { generateArchivalKeyPair } from '../sign/archival.js';
 import { generateSigningKeyPair } from '../sign/hybrid-sign.js';
 import { verifyLicense } from '../sign/license.js';
 import { verifyToken } from '../sign/token.js';
 import { verifyWebhookPayload } from '../sign/webhook.js';
+import { pqcStandards } from '../standards/registry.js';
 import { generateEncryptionKeyPair } from '../vault/hybrid-vault.js';
 
-const CLI_VERSION = '1.0.0';
+const CLI_VERSION = '1.3.0';
 
 function printHelp(): void {
   const helpText = `
-PQC-for-Vibe v${CLI_VERSION} — Post-Quantum Security Skill, SDK, CBOM Auditor & MCP Server
+PQC-for-Vibe v${CLI_VERSION} — Post-Quantum Security Skill, Multi-Level Hybrid SDK, AST/HNDL Auditor & MCP Server
 
 USAGE:
   npx pqc-for-vibe <command> [options]
@@ -27,23 +34,28 @@ COMMANDS:
       Detects AI coding agent configs (.cursor/rules, .claude/skills, CLAUDE.md, GEMINI.md)
       and installs the PQC-for-Vibe SKILL.md and strict post-quantum IDE rules.
 
-  keygen [--type vault|sign|archival|all] [--json] [--out <file>]
-      Generates NIST FIPS 203/204/205 hybrid keypairs formatted as .env variables.
+  keygen [--type vault|sign|archival|all] [--suite <id>] [--out <file>] [--json] [--print-secret-stdout]
+      Provisions NIST FIPS 203/204/205 hybrid keypairs safely into .env.pqc (mode 0600) and
+      updates .gitignore, printing ONLY public key & kid to stdout unless --print-secret-stdout is set.
 
-  audit [path] [--cbom [file]] [--json] [--strict] [--fail-under <0-100>]
-      Scans codebase (TS/JS, Python, Go, Rust, Java, PHP, Dart) for quantum-vulnerable
-      asymmetric crypto & vibe-coding bugs, and exports CycloneDX v1.6 CBOM JSON.
+  audit [path] [--cbom [file]] [--protocol <config-file>] [--json] [--strict] [--fail-under <0-100>]
+      Runs alias-aware TypeScript AST + multi-language structural crypto discovery, Mosca HNDL
+      migration prioritization, TLS 1.3 / OpenSSH PQC config validation, and CycloneDX v1.6 CBOM export.
+
+  standards [--query <id-or-alg>] [--json]
+      Queries the bundled NIST FIPS 203/204/205, Draft FIPS 206, CNSA 2.0, IETF & NIST IR 8547 registry.
 
   verify --type <token|license|webhook> --input <str> --public-key <b64url> [--body <raw>]
       Verifies a PQT1 token, offline .pqlic / PREFIX-Payload.Sig license, or signed webhook.
 
   mcp
-      Starts the live Model Context Protocol (MCP) server over stdio.
+      Starts the hardened Zero-Private-Key-Leak Model Context Protocol (MCP) server over stdio.
 
 EXAMPLES:
   npx pqc-for-vibe init
   npx pqc-for-vibe keygen --type all
   npx pqc-for-vibe audit ./ --cbom cbom.json --strict
+  npx pqc-for-vibe standards --query FIPS-203
   npx -y pqc-for-vibe mcp
 `.trim();
   console.log(helpText);
@@ -100,7 +112,6 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
   const installed: string[] = [];
   const skipped: string[] = [];
 
-  // 1. Always install Cursor rule (.cursor/rules/pqc-security.mdc)
   const destCursorDir = path.join(targetDir, '.cursor', 'rules');
   const destCursorRule = path.join(destCursorDir, 'pqc-security.mdc');
   await mkdir(destCursorDir, { recursive: true });
@@ -111,7 +122,6 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
     skipped.push(path.relative(targetDir, destCursorRule));
   }
 
-  // 2. Always install Claude Code / Universal Agent Skill (.claude/skills/pqc-for-vibe/SKILL.md)
   const destClaudeSkillDir = path.join(targetDir, '.claude', 'skills', 'pqc-for-vibe');
   const destClaudeSkill = path.join(destClaudeSkillDir, 'SKILL.md');
   await mkdir(destClaudeSkillDir, { recursive: true });
@@ -122,7 +132,6 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
     skipped.push(path.relative(targetDir, destClaudeSkill));
   }
 
-  // 3. Install into .agents/skills/pqc-for-vibe/SKILL.md if .agents directory exists
   if (existsSync(path.join(targetDir, '.agents'))) {
     const destAgentsDir = path.join(targetDir, '.agents', 'skills', 'pqc-for-vibe');
     const destAgentsSkill = path.join(destAgentsDir, 'SKILL.md');
@@ -133,9 +142,8 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
     }
   }
 
-  // 4. Update or install CLAUDE.md and GEMINI.md non-destructively
   const guardBanner = // pqc-audit-ignore-line
-    '\n\n<!-- PQC-FOR-VIBE-START -->\n## Post-Quantum Security Policy (PQC-for-Vibe)\nAlways follow `.claude/skills/pqc-for-vibe/SKILL.md` and `.cursor/rules/pqc-security.mdc` for all encryption, tokens, webhooks, licenses, and signatures. Never generate RSA, ECDSA, ECDH, RS256/ES256 JWTs, or pre-standard crystals-kyber code; always use `pqc-for-vibe` hybrid NIST FIPS 203/204/205 primitives.\n<!-- PQC-FOR-VIBE-END -->\n'; // pqc-audit-ignore-line
+    '\n\n<!-- PQC-FOR-VIBE-START -->\n## Post-Quantum Security Policy (PQC-for-Vibe)\nAlways follow `.claude/skills/pqc-for-vibe/SKILL.md` and `.cursor/rules/pqc-security.mdc` for all encryption, tokens, webhooks, licenses, and signatures. Never generate RSA, ECDSA, ECDH, RS256/ES256 JWTs, or pre-standard crystals-kyber code; always use `pqc-for-vibe` hybrid NIST FIPS 203/204/205 primitives and zero-leak `.env.pqc` key provisioning.\n<!-- PQC-FOR-VIBE-END -->\n'; // pqc-audit-ignore-line
 
   for (const [filename, templatePath] of [
     ['CLAUDE.md', srcClaudeMdPath],
@@ -177,65 +185,136 @@ async function runKeygenCommand(flags: Map<string, string | boolean>): Promise<n
     return 1;
   }
 
-  const jsonOutput: Record<string, unknown> = {};
-  const envLines: string[] = [
-    '# Generated by PQC-for-Vibe (NIST FIPS 203 / 204 / 205 Hybrid Mode)',
-    '# WARNING: NEVER expose *_SECRET_KEY variables via NEXT_PUBLIC_, VITE_, or EXPO_PUBLIC_!',
-    '',
-  ];
-
-  if (typeFlag === 'vault' || typeFlag === 'all') {
-    const kp = generateEncryptionKeyPair();
-    jsonOutput.vault = {
-      algorithm: 'X-Wing (ML-KEM-768 + X25519)',
-      kidHex: kp.kidHex,
-      publicKey: kp.publicKeyBase64Url,
-      secretKey: kp.secretKeyBase64Url,
-    };
-    envLines.push(`# Hybrid Encryption Vault (X-Wing ML-KEM-768 + X25519 | kid=${kp.kidHex})`);
-    envLines.push(`PQC_VAULT_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
-    envLines.push(`PQC_VAULT_SECRET_KEY="${kp.secretKeyBase64Url}"`);
-    envLines.push('');
-  }
-
-  if (typeFlag === 'sign' || typeFlag === 'all') {
-    const kp = generateSigningKeyPair();
-    jsonOutput.sign = {
-      algorithm: 'Hybrid Ed25519 + ML-DSA-65',
-      kidHex: kp.kidHex,
-      publicKey: kp.publicKeyBase64Url,
-      secretSeed: kp.seedBase64Url,
-    };
-    envLines.push(`# Hybrid Digital Signatures (Ed25519 + ML-DSA-65 | kid=${kp.kidHex})`);
-    envLines.push(`PQC_SIGNING_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
-    envLines.push(`PQC_SIGNING_SECRET_KEY="${kp.seedBase64Url}"`);
-    envLines.push('');
-  }
-
-  if (typeFlag === 'archival' || typeFlag === 'all') {
-    const kp = generateArchivalKeyPair();
-    jsonOutput.archival = {
-      algorithm: 'Archival Ed25519 + SLH-DSA-SHA2-128s',
-      kidHex: kp.kidHex,
-      publicKey: kp.publicKeyBase64Url,
-      secretKey: kp.secretKeyBase64Url,
-    };
-    envLines.push(`# 30-Year Archival Signatures (Ed25519 + SLH-DSA-SHA2-128s | kid=${kp.kidHex})`);
-    envLines.push(`PQC_ARCHIVAL_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
-    envLines.push(`PQC_ARCHIVAL_SECRET_KEY="${kp.secretKeyBase64Url}"`);
-    envLines.push('');
-  }
-
-  const rendered =
-    flags.get('json') === true ? JSON.stringify(jsonOutput, null, 2) : envLines.join('\n');
-
+  const suiteArg = typeof flags.get('suite') === 'string' ? String(flags.get('suite')) : undefined;
+  const printSecretStdout = flags.get('print-secret-stdout') === true;
   const outArg = flags.get('out');
-  if (typeof outArg === 'string') {
-    const outPath = path.resolve(outArg);
-    await writeFile(outPath, rendered + '\n', { encoding: 'utf8', mode: 0o600 });
-    console.log(`Hybrid PQC keys written to ${outPath}`);
-  } else {
+  const wantJson = flags.get('json') === true;
+  const rotate = flags.get('rotate') === true;
+
+  // Explicit --out <file> or --print-secret-stdout workflow
+  if (typeof outArg === 'string' || printSecretStdout) {
+    const jsonOutput: Record<string, unknown> = {};
+    const envLines: string[] = [
+      '# Generated by PQC-for-Vibe (NIST FIPS 203 / 204 / 205 Hybrid Mode)',
+      '# WARNING: NEVER expose *_SECRET_KEY variables via NEXT_PUBLIC_, VITE_, or EXPO_PUBLIC_!',
+      '',
+    ];
+
+    if (typeFlag === 'vault' || typeFlag === 'all') {
+      const kp = generateEncryptionKeyPair({
+        suite: (suiteArg as KemSuiteId | undefined) ?? 'x-wing',
+      });
+      jsonOutput.vault = {
+        algorithm: kp.suite,
+        nistLevel: kp.nistLevel,
+        kid: kp.kidHex,
+        kidHex: kp.kidHex,
+        publicKey: kp.publicKeyBase64Url,
+        prefixedPublicKey: kp.prefixedPublicKey,
+        secretKey: kp.secretKeyBase64Url,
+      };
+      envLines.push(`# Hybrid Encryption Vault (${kp.suite} | Level ${kp.nistLevel} | kid=${kp.kidHex})`);
+      envLines.push(`PQC_VAULT_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
+      envLines.push(`PQC_VAULT_SECRET_KEY="${kp.secretKeyBase64Url}"`);
+      envLines.push('');
+      kp.secretKey.fill(0);
+      kp.secretKeyHandle.zeroize();
+    }
+
+    if (typeFlag === 'sign' || typeFlag === 'all') {
+      const kp = generateSigningKeyPair({
+        suite: (suiteArg as SignatureSuiteId | undefined) ?? 'ed25519-ml-dsa-65',
+      });
+      jsonOutput.sign = {
+        algorithm: kp.suite,
+        nistLevel: kp.nistLevel,
+        kid: kp.kidHex,
+        kidHex: kp.kidHex,
+        publicKey: kp.publicKeyBase64Url,
+        prefixedPublicKey: kp.prefixedPublicKey,
+        secretSeed: kp.seedBase64Url,
+      };
+      envLines.push(`# Hybrid Digital Signatures (${kp.suite} | Level ${kp.nistLevel} | kid=${kp.kidHex})`);
+      envLines.push(`PQC_SIGNING_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
+      envLines.push(`PQC_SIGNING_SECRET_KEY="${kp.seedBase64Url}"`);
+      envLines.push('');
+      kp.secretKey.fill(0);
+      kp.seed.fill(0);
+      kp.secretKeyHandle.zeroize();
+    }
+
+    if (typeFlag === 'archival' || typeFlag === 'all') {
+      const kp = generateArchivalKeyPair({
+        suite: (suiteArg as ArchivalSuiteId | undefined) ?? 'ed25519-slh-dsa-sha2-128s',
+      });
+      jsonOutput.archival = {
+        algorithm: kp.suite,
+        nistLevel: kp.nistLevel,
+        kid: kp.kidHex,
+        kidHex: kp.kidHex,
+        publicKey: kp.publicKeyBase64Url,
+        prefixedPublicKey: kp.prefixedPublicKey,
+        secretKey: kp.secretKeyBase64Url,
+      };
+      envLines.push(`# 30-Year Archival Signatures (${kp.suite} | Level ${kp.nistLevel} | kid=${kp.kidHex})`);
+      envLines.push(`PQC_ARCHIVAL_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
+      envLines.push(`PQC_ARCHIVAL_SECRET_KEY="${kp.secretKeyBase64Url}"`);
+      envLines.push('');
+      kp.secretKey.fill(0);
+      kp.secretKeyHandle.zeroize();
+    }
+
+    const rendered = wantJson ? JSON.stringify(jsonOutput, null, 2) : envLines.join('\n');
+
+    if (typeof outArg === 'string') {
+      const outPath = path.resolve(outArg);
+      await writeAtomic0600File(outPath, rendered + '\n');
+      console.log(`Hybrid PQC keys written to ${outPath} (permissions: 0600)`);
+      return 0;
+    }
+
     console.log(rendered);
+    return 0;
+  }
+
+  // Default Hardened Zero-Leak Mode: save secrets directly to .env.pqc (0600) + .gitignore, print ONLY public metadata!
+  const workspaceDir =
+    typeof flags.get('target') === 'string'
+      ? path.resolve(String(flags.get('target')))
+      : process.cwd();
+
+  const typesToProvision: Array<'vault' | 'sign' | 'archival'> =
+    typeFlag === 'all'
+      ? ['vault', 'sign', 'archival']
+      : [typeFlag as 'vault' | 'sign' | 'archival'];
+
+  const results = [];
+  for (const kt of typesToProvision) {
+    const res = await provisionZeroLeakKeyFile({
+      workspaceRoot: workspaceDir,
+      outRelativePath: '.env.pqc',
+      keyType: kt,
+      ...(kt === 'vault' && suiteArg ? { kemSuite: suiteArg as KemSuiteId } : {}),
+      ...(kt === 'sign' && suiteArg ? { signatureSuite: suiteArg as SignatureSuiteId } : {}),
+      ...(kt === 'archival' && suiteArg ? { archivalSuite: suiteArg as ArchivalSuiteId } : {}),
+      rotate,
+    });
+    results.push(res);
+  }
+
+  if (wantJson) {
+    console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
+  } else {
+    console.log(
+      'PQC-for-Vibe Zero-Leak Key Provisioning Complete (secrets saved with mode 0600, omitted from stdout):'
+    );
+    for (const r of results) {
+      console.log(`  [${r.suite} | NIST Level ${r.nistLevel}]`);
+      console.log(`    kid             : ${r.kid}`);
+      console.log(`    publicKey       : ${r.publicKey}`);
+      console.log(`    secretSavedTo   : ${r.secretKeySavedTo} (${r.secretEnvVarName}, mode ${r.filePermissions})`);
+      console.log(`    gitignoreSafe   : ${r.gitignoreUpdated ? 'updated .gitignore' : 'already protected'}`);
+    }
   }
   return 0;
 }
@@ -244,6 +323,31 @@ async function runAuditCommand(
   positional: readonly string[],
   flags: Map<string, string | boolean>
 ): Promise<number> {
+  const protocolOnlyFile = flags.get('protocol');
+  if (typeof protocolOnlyFile === 'string') {
+    const full = path.resolve(protocolOnlyFile);
+    const content = await readFile(full, 'utf8');
+    const report = validateProtocolConfigText(content, protocolOnlyFile);
+    if (flags.get('json') === true) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (!report) {
+      console.error(`Could not identify protocol config format for "${protocolOnlyFile}"`);
+      return 1;
+    } else {
+      console.log(
+        `Protocol Config: ${report.file} (${report.kind}) -> ${report.pqcReady ? 'PQC READY' : 'ACTION REQUIRED'}`
+      );
+      for (const iss of report.issues) {
+        console.log(`  [${iss.severity.toUpperCase()}] Line ${iss.line}: ${iss.title}`);
+        console.log(`    Impact: ${iss.hndlImpact}`);
+      }
+      if (!report.pqcReady) {
+        console.log('\nRecommended Configuration:\n' + report.remediationConfigSnippet);
+      }
+    }
+    return report?.pqcReady === false && flags.get('strict') === true ? 1 : 0;
+  }
+
   const targetPath = positional[1] ?? '.';
   const report = await scanCodebase(targetPath);
 
@@ -274,8 +378,39 @@ async function runAuditCommand(
   if (strict && report.vulnerabilities.length > 0) {
     return 1;
   }
-  if (failUnder !== undefined && !Number.isNaN(failUnder) && report.quantumReadinessScore < failUnder) {
+  if (
+    failUnder !== undefined &&
+    !Number.isNaN(failUnder) &&
+    report.quantumReadinessScore < failUnder
+  ) {
     return 1;
+  }
+  return 0;
+}
+
+async function runStandardsCommand(
+  positional: readonly string[],
+  flags: Map<string, string | boolean>
+): Promise<number> {
+  const queryArg =
+    typeof flags.get('query') === 'string' ? String(flags.get('query')) : positional[1];
+  const wantJson = flags.get('json') === true;
+
+  if (queryArg) {
+    const std = pqcStandards.get(queryArg);
+    const timeline = pqcStandards.getDeprecationTimeline(queryArg);
+    if (!std && !timeline) {
+      console.error(`No PQC standard or classical deprecation entry matched "${queryArg}".`);
+      return 1;
+    }
+    console.log(JSON.stringify({ query: queryArg, standard: std, timeline }, null, 2));
+    return 0;
+  }
+
+  if (wantJson) {
+    console.log(JSON.stringify(pqcStandards.raw, null, 2));
+  } else {
+    console.log(pqcStandards.formatTable());
   }
   return 0;
 }
@@ -286,7 +421,9 @@ async function runVerifyCommand(flags: Map<string, string | boolean>): Promise<n
   const publicKey = flags.get('public-key');
 
   if (typeof input !== 'string' || typeof publicKey !== 'string') {
-    console.error('Usage: pqc-for-vibe verify --type <token|license|webhook> --input <str> --public-key <b64url> [--body <raw>]');
+    console.error(
+      'Usage: pqc-for-vibe verify --type <token|license|webhook> --input <str> --public-key <b64url> [--body <raw>]'
+    );
     return 1;
   }
 
@@ -349,6 +486,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         return await runKeygenCommand(flags);
       case 'audit':
         return await runAuditCommand(positional, flags);
+      case 'standards':
+        return await runStandardsCommand(positional, flags);
       case 'verify':
         return await runVerifyCommand(flags);
       case 'mcp':
@@ -364,7 +503,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   }
 }
 
-// Execute automatically when invoked as the CLI entrypoint
 const isDirectExecution =
   process.argv[1] !== undefined &&
   (process.argv[1].endsWith('cli.js') ||

@@ -1,5 +1,10 @@
-import { DEFAULT_LICENSE_PREFIX, DOMAIN_LICENSE_V1 } from '../constants.js';
+import {
+  DEFAULT_LICENSE_PREFIX,
+  DOMAIN_LICENSE_V1,
+  type SignatureSuiteId,
+} from '../constants.js';
 import { PqcInvalidArgumentError, PqcLicenseError } from '../errors.js';
+import type { CryptoPolicy } from '../policy/crypto-policy.js';
 import {
   constantTimeStringEqual,
   decodeUtf8,
@@ -12,10 +17,10 @@ import {
 import { computeKeyId, formatKeyId } from '../utils/header.js';
 import {
   deriveSigningPublicKey,
-  normalizeSigningPublicKey,
+  resolveSigningPublicKeyAndSuite,
   signWithDomainContext,
   verifyWithDomainContext,
-  type SigningKeyPair,
+  type SigningSecretKeyInput,
 } from './hybrid-sign.js';
 
 const PREFIX_REGEX = /^[A-Z0-9]{2,20}$/;
@@ -24,24 +29,15 @@ const CERT_FOOTER = '-----END PQC LICENSE CERTIFICATE-----';
 const QR_URI_SCHEME = 'pqc-lic://v1/';
 
 export interface GenerateLicenseParams {
-  /** Product or SKU identifier (e.g. `"monoframe-pro"`, `"warranty-iphone17"`) */
   productId: string;
-  /** Customer ID, account email hash, or invoice serial */
   customerId: string;
-  /** Plan tier or entitlement level (e.g. `"pro"`, `"enterprise"`, `"2yr-warranty"`) */
   tier: string;
-  /**
-   * Expiration time as ISO-8601 UTC string, Unix timestamp in seconds, or `null` for perpetual licenses.
-   */
   expiresAt: string | number | null;
-  /** Maximum offline device activations allowed (`>= 1`, default: `1`) */
   maxActivations?: number;
-  /** Custom uppercase alphanumeric key prefix (default: `"PQLIC"`) */
   prefix?: string;
-  /** Optional custom entitlement features or warranty serial attributes */
   features?: Record<string, unknown>;
-  /** Override issuance Unix timestamp in seconds */
   issuedAtUnixSeconds?: number;
+  suite?: SignatureSuiteId;
 }
 
 export interface LicenseClaims {
@@ -54,27 +50,22 @@ export interface LicenseClaims {
   issuedAt: number;
   expiresAt: number | null;
   maxActivations: number;
+  suite?: SignatureSuiteId;
   features?: Record<string, unknown>;
 }
 
 export interface GeneratedLicenseBundle {
-  /** Compact license key string: `PREFIX-PayloadBase64Url.HybridSigBase64Url` */
   licenseKey: string;
-  /** Copy-pasteable `.pqlic` offline license certificate file contents */
   certificatePem: string;
-  /** Compact QR-code URI (`pqc-lic://v1/...`) for digital warranty invoices & gift vouchers */
   qrPayload: string;
-  /** Structured claims embedded inside the license */
   claims: LicenseClaims;
 }
 
 export interface VerifyLicenseOptions {
-  /** Require `claims.productId` to match this exact product ID */
   expectedProductId?: string;
-  /** Require the key prefix (e.g. `"PQLIC"`) to match */
   expectedPrefix?: string;
-  /** Override current Unix timestamp in seconds */
   nowUnixSeconds?: number;
+  policy?: Partial<CryptoPolicy>;
 }
 
 function normalizeExpiresAt(expiresAt: string | number | null): number | null {
@@ -126,16 +117,9 @@ function extractRawLicenseKey(input: string): string | null {
   return trimmed;
 }
 
-/**
- * Generates an offline-verifiable quantum-safe SaaS license key, `.pqlic` certificate file,
- * and QR-ready digital warranty/voucher payload.
- *
- * Wire key format: `PREFIX-PayloadBase64Url.HybridSignatureBase64Url`
- * Domain separation context: `"pqc-vibe:license:v1"`
- */
 export function generateLicense(
   params: GenerateLicenseParams,
-  secretKey: Uint8Array | string | Pick<SigningKeyPair, 'secretKey'>
+  secretKey: SigningSecretKeyInput
 ): GeneratedLicenseBundle {
   if (!params || typeof params !== 'object') {
     throw new PqcInvalidArgumentError('License parameters object is required');
@@ -167,7 +151,8 @@ export function generateLicense(
       : Math.floor(Date.now() / 1000);
   const expiresAtUnix = normalizeExpiresAt(params.expiresAt);
 
-  const publicKey = deriveSigningPublicKey(secretKey);
+  const publicKey = deriveSigningPublicKey(secretKey, params.suite);
+  const { suiteSpec } = resolveSigningPublicKeyAndSuite(publicKey, params.suite);
   const kidHex = formatKeyId(computeKeyId(publicKey));
   const licenseId = `lic_${toHex(randomBytes(12))}`;
 
@@ -181,12 +166,18 @@ export function generateLicense(
     issuedAt,
     expiresAt: expiresAtUnix,
     maxActivations,
+    ...(suiteSpec.id !== 'ed25519-ml-dsa-65' ? { suite: suiteSpec.id } : {}),
     ...(params.features !== undefined ? { features: params.features } : {}),
   };
 
   const payloadB64 = toBase64Url(encodeUtf8(JSON.stringify(claims)));
   const signedTranscript = `${prefix}-${payloadB64}`;
-  const sigBytes = signWithDomainContext(signedTranscript, secretKey, DOMAIN_LICENSE_V1);
+  const sigBytes = signWithDomainContext(
+    signedTranscript,
+    secretKey,
+    DOMAIN_LICENSE_V1,
+    suiteSpec.id
+  );
   const sigB64 = toBase64Url(sigBytes);
 
   const licenseKey = `${signedTranscript}.${sigB64}`;
@@ -220,7 +211,13 @@ function internalVerifyLicense(
   publicKey: Uint8Array | string,
   options: VerifyLicenseOptions = {}
 ): { ok: true; claims: LicenseClaims; prefix: string } | { ok: false; reason: string } {
-  const pkBytes = normalizeSigningPublicKey(publicKey);
+  const { pkBytes, suiteSpec } = resolveSigningPublicKeyAndSuite(publicKey);
+
+  // Enforce CryptoPolicy upfront
+  verifyWithDomainContext(new Uint8Array(0), new Uint8Array(0), pkBytes, DOMAIN_LICENSE_V1, {
+    suite: suiteSpec.id,
+    policy: options.policy,
+  });
 
   if (typeof licenseInput !== 'string' || licenseInput.trim().length === 0) {
     return { ok: false, reason: 'License input must be a non-empty string' };
@@ -258,12 +255,12 @@ function internalVerifyLicense(
     return { ok: false, reason: 'License prefix mismatch' };
   }
 
-  // Verify hybrid Ed25519 + ML-DSA-65 signature BEFORE decoding JSON payload
   const sigValid = verifyWithDomainContext(
     sigB64,
     prefixAndPayload,
     pkBytes,
-    DOMAIN_LICENSE_V1
+    DOMAIN_LICENSE_V1,
+    { suite: suiteSpec.id, policy: options.policy }
   );
   if (!sigValid) {
     return { ok: false, reason: 'Hybrid license signature verification failed' };
@@ -283,6 +280,9 @@ function internalVerifyLicense(
   const obj = parsed as Record<string, unknown>;
   if (obj.v !== 'pqlic1') {
     return { ok: false, reason: 'Unsupported license version' };
+  }
+  if (obj.suite !== undefined && obj.suite !== suiteSpec.id) {
+    return { ok: false, reason: 'License suite mismatch' };
   }
 
   const expectedKidHex = formatKeyId(computeKeyId(pkBytes));
@@ -325,12 +325,6 @@ function internalVerifyLicense(
   };
 }
 
-/**
- * Verifies a license key (`PREFIX-Payload.Signature`), `.pqlic` certificate file, or `pqc-lic://` QR URI
- * completely offline using only the embedded 1,984-byte hybrid public key.
- *
- * Returns `LicenseClaims` when authentic and unexpired, or `false` otherwise.
- */
 export function verifyLicense(
   licenseInput: string,
   publicKey: Uint8Array | string,
@@ -340,9 +334,6 @@ export function verifyLicense(
   return res.ok ? res.claims : false;
 }
 
-/**
- * Exception-throwing variant of `verifyLicense`.
- */
 export function verifyLicenseOrThrow(
   licenseInput: string,
   publicKey: Uint8Array | string,

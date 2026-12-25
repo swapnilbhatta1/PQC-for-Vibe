@@ -1,19 +1,19 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha512 } from '@noble/hashes/sha2.js';
-import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import {
-  ARCHIVAL_PUBLIC_KEY_BYTE_LENGTH,
-  ARCHIVAL_SECRET_KEY_BYTE_LENGTH,
-  ARCHIVAL_SIGNATURE_BYTE_LENGTH,
   DOMAIN_ARCHIVAL_V1,
   ED25519_PUBLIC_KEY_BYTE_LENGTH,
   ED25519_SECRET_KEY_BYTE_LENGTH,
   ED25519_SIGNATURE_BYTE_LENGTH,
-  SLH_DSA_128S_PUBLIC_KEY_BYTE_LENGTH,
-  SLH_DSA_128S_SECRET_KEY_BYTE_LENGTH,
-  SLH_DSA_128S_SEED_BYTE_LENGTH,
+  PQPK1_PUBLIC_KEY_PREFIX,
+  type ArchivalSuiteId,
+  type NistSecurityLevel,
+  type SlhDsaParamSetId,
 } from '../constants.js';
+import { getSlhDsaSpec, SLH_DSA_SPECS, type SlhDsaSpec } from '../core/slh-dsa.js';
 import { PqcInvalidArgumentError, PqcKeyLengthError } from '../errors.js';
+import { isSecretKeyHandle, SecretKeyHandle } from '../keys/handle.js';
+import { enforceArchivalSuitePolicy, type CryptoPolicy } from '../policy/crypto-policy.js';
 import {
   concatBytes,
   constantTimeStringEqual,
@@ -29,20 +29,84 @@ import { computeKeyId, formatKeyId } from '../utils/header.js';
 import { validateContextString } from './hybrid-sign.js';
 
 const ARCHIVAL_ED25519_PREAMBLE = encodeUtf8('PQC-VIBE-ARCHIVAL-ED25519-CTX-V1:');
-const ARCHIVAL_SEED_BYTE_LENGTH = ED25519_SECRET_KEY_BYTE_LENGTH + SLH_DSA_128S_SEED_BYTE_LENGTH; // 80
+const DEFAULT_SLH_PARAM_SET: SlhDsaParamSetId = 'slh-dsa-sha2-128s';
+
+export interface ArchivalSuiteSpec {
+  readonly id: ArchivalSuiteId;
+  readonly archAlgId: number;
+  readonly slhParamSet: SlhDsaParamSetId;
+  readonly manifestAlgorithmLabel: string;
+  readonly nistLevel: NistSecurityLevel;
+  readonly isHybrid: true;
+  readonly publicKeyBytes: number;
+  readonly secretKeyBytes: number;
+  readonly seedBytes: number;
+  readonly signatureBytes: number;
+  readonly slhSpec: SlhDsaSpec;
+}
+
+export const ARCHIVAL_SIGNATURE_SUITES: Readonly<
+  Record<ArchivalSuiteId, ArchivalSuiteSpec>
+> = Object.freeze(
+  Object.fromEntries(
+    (Object.values(SLH_DSA_SPECS) as SlhDsaSpec[]).map((slh) => {
+      const id = `ed25519-${slh.id}` as ArchivalSuiteId;
+      // Preserve exact v1.0.0 manifest algorithm string for default SLH-DSA-SHA2-128s!
+      const upperSlh = slh.id
+        .toUpperCase()
+        .replace(/-(128|192|256)([SF])$/, '-$1$2');
+      const manifestLabel =
+        slh.id === 'slh-dsa-sha2-128s'
+          ? 'Ed25519+SLH-DSA-SHA2-128s'
+          : `Ed25519+${upperSlh.slice(0, -1)}${upperSlh.slice(-1).toLowerCase()}`;
+
+      const spec: ArchivalSuiteSpec = {
+        id,
+        archAlgId: slh.archAlgId,
+        slhParamSet: slh.id,
+        manifestAlgorithmLabel: manifestLabel,
+        nistLevel: slh.nistLevel,
+        isHybrid: true,
+        publicKeyBytes: ED25519_PUBLIC_KEY_BYTE_LENGTH + slh.publicKeyBytes,
+        secretKeyBytes: ED25519_SECRET_KEY_BYTE_LENGTH + slh.secretKeyBytes,
+        seedBytes: ED25519_SECRET_KEY_BYTE_LENGTH + slh.seedBytes,
+        signatureBytes: ED25519_SIGNATURE_BYTE_LENGTH + slh.signatureBytes,
+        slhSpec: slh,
+      };
+      return [id, spec];
+    })
+  ) as Record<ArchivalSuiteId, ArchivalSuiteSpec>
+);
+
+const SUITE_BY_MANIFEST_LABEL = new Map<string, ArchivalSuiteSpec>(
+  Object.values(ARCHIVAL_SIGNATURE_SUITES).map((s) => [s.manifestAlgorithmLabel, s])
+);
+
+export function getArchivalSuite(
+  suiteOrParamSet: ArchivalSuiteId | SlhDsaParamSetId = 'ed25519-slh-dsa-sha2-128s'
+): ArchivalSuiteSpec {
+  const normalized = suiteOrParamSet.startsWith('ed25519-')
+    ? (suiteOrParamSet as ArchivalSuiteId)
+    : (`ed25519-${suiteOrParamSet}` as ArchivalSuiteId);
+  const spec = ARCHIVAL_SIGNATURE_SUITES[normalized];
+  if (!spec) {
+    getSlhDsaSpec(suiteOrParamSet as SlhDsaParamSetId);
+    throw new PqcInvalidArgumentError(`Unsupported archival signature suite: "${suiteOrParamSet}"`);
+  }
+  return spec;
+}
 
 export interface ArchivalKeyPair {
-  /** 64-byte combined public key: Ed25519 (32B) || SLH-DSA-SHA2-128s (32B) */
+  suite: ArchivalSuiteId;
+  archAlgId: number;
+  nistLevel: NistSecurityLevel;
   publicKey: Uint8Array;
-  /** 96-byte combined secret key: Ed25519 (32B) || SLH-DSA-SHA2-128s (64B) */
   secretKey: Uint8Array;
-  /** 8-byte Key Identifier */
+  secretKeyHandle: SecretKeyHandle;
   kid: Uint8Array;
-  /** 16-char hex Key Identifier */
   kidHex: string;
-  /** Base64URL-encoded 64-byte public key */
   publicKeyBase64Url: string;
-  /** Base64URL-encoded 96-byte secret key */
+  prefixedPublicKey: string;
   secretKeyBase64Url: string;
 }
 
@@ -51,11 +115,12 @@ export interface ArchivalDocumentMetadataInput {
   mimeType?: string;
   signedAtUtc?: string;
   signerId?: string;
+  suite?: ArchivalSuiteId | SlhDsaParamSetId;
 }
 
 export interface ArchivalManifest {
   version: 'pqc-archival-v1';
-  algorithm: 'Ed25519+SLH-DSA-SHA2-128s';
+  algorithm: string;
   kid: string;
   filename: string;
   mimeType: string;
@@ -66,52 +131,88 @@ export interface ArchivalManifest {
 }
 
 export interface ArchivalSignatureBundle {
-  /** Structured archival manifest binding SHA-512 document digest & file metadata */
   manifest: ArchivalManifest;
-  /** Canonical serialized JSON string of `manifest` that was dual-signed */
   manifestJson: string;
-  /** 7,920-byte combined signature: Ed25519 (64B) || SLH-DSA-SHA2-128s (7,856B) */
   signature: Uint8Array;
-  /** Base64URL representation of the 7,920-byte dual signature */
   signatureBase64Url: string;
-  /** 16-char hex Key ID */
   kidHex: string;
+  suite: ArchivalSuiteId;
 }
 
-function normalizeArchivalPublicKey(publicKey: Uint8Array | string): Uint8Array {
-  const bytes = typeof publicKey === 'string' ? fromBase64Url(publicKey) : publicKey;
-  if (!(bytes instanceof Uint8Array)) {
+export interface VerifyArchivalOptions {
+  suite?: ArchivalSuiteId | SlhDsaParamSetId;
+  policy?: Partial<CryptoPolicy>;
+}
+
+function decodeArchivalPublicKey(
+  publicKey: Uint8Array | string,
+  suiteSpec: ArchivalSuiteSpec
+): Uint8Array {
+  let bytes: Uint8Array;
+  if (typeof publicKey === 'string') {
+    const raw = publicKey.startsWith(PQPK1_PUBLIC_KEY_PREFIX)
+      ? publicKey.slice(PQPK1_PUBLIC_KEY_PREFIX.length)
+      : publicKey;
+    bytes = fromBase64Url(raw);
+  } else if (publicKey instanceof Uint8Array) {
+    bytes = publicKey;
+  } else {
     throw new PqcInvalidArgumentError('Archival publicKey must be a Uint8Array or Base64URL string');
   }
-  if (bytes.length !== ARCHIVAL_PUBLIC_KEY_BYTE_LENGTH) {
+  if (bytes.length !== suiteSpec.publicKeyBytes) {
     throw new PqcKeyLengthError(
-      'Archival Ed25519+SLH-DSA-SHA2-128s publicKey',
-      ARCHIVAL_PUBLIC_KEY_BYTE_LENGTH,
+      `Archival ${suiteSpec.id} publicKey`,
+      suiteSpec.publicKeyBytes,
       bytes.length
     );
   }
   return bytes;
 }
 
-function normalizeArchivalSecretKey(
-  secretKey: Uint8Array | string | Pick<ArchivalKeyPair, 'secretKey'>
-): Uint8Array {
-  const raw =
-    typeof secretKey === 'object' && !(secretKey instanceof Uint8Array)
-      ? secretKey.secretKey
-      : secretKey;
-  const bytes = typeof raw === 'string' ? fromBase64Url(raw) : raw;
-  if (!(bytes instanceof Uint8Array)) {
-    throw new PqcInvalidArgumentError('Archival secretKey must be a Uint8Array or Base64URL string');
+function extractArchivalSecretKey(
+  secretKey:
+    | Uint8Array
+    | string
+    | SecretKeyHandle
+    | (Pick<ArchivalKeyPair, 'secretKey'> & { suite?: ArchivalSuiteId }),
+  explicitSuite?: ArchivalSuiteId | SlhDsaParamSetId
+): { skBytes: Uint8Array; suiteSpec: ArchivalSuiteSpec } {
+  let rawBytes: Uint8Array;
+  let inferredSuite: ArchivalSuiteId | SlhDsaParamSetId | undefined = explicitSuite;
+
+  if (isSecretKeyHandle(secretKey)) {
+    if (!inferredSuite && secretKey.suite.startsWith('ed25519-slh-dsa-')) {
+      inferredSuite = secretKey.suite as ArchivalSuiteId;
+    }
+    rawBytes = secretKey.useSecretBytes((b) => b.slice());
+  } else {
+    if (
+      typeof secretKey === 'object' &&
+      !(secretKey instanceof Uint8Array) &&
+      secretKey.suite &&
+      !inferredSuite
+    ) {
+      inferredSuite = secretKey.suite;
+    }
+    const raw =
+      typeof secretKey === 'object' && !(secretKey instanceof Uint8Array)
+        ? secretKey.secretKey
+        : secretKey;
+    rawBytes = typeof raw === 'string' ? fromBase64Url(raw).slice() : raw instanceof Uint8Array ? raw.slice() : (() => {
+      throw new PqcInvalidArgumentError('Archival secretKey must be a Uint8Array, Base64URL string, or SecretKeyHandle');
+    })();
   }
-  if (bytes.length !== ARCHIVAL_SECRET_KEY_BYTE_LENGTH) {
+
+  const suiteSpec = getArchivalSuite(inferredSuite ?? `ed25519-${DEFAULT_SLH_PARAM_SET}`);
+  if (rawBytes.length !== suiteSpec.secretKeyBytes) {
+    zeroize(rawBytes);
     throw new PqcKeyLengthError(
-      'Archival Ed25519+SLH-DSA-SHA2-128s secretKey',
-      ARCHIVAL_SECRET_KEY_BYTE_LENGTH,
-      bytes.length
+      `Archival ${suiteSpec.id} secretKey`,
+      suiteSpec.secretKeyBytes,
+      rawBytes.length
     );
   }
-  return bytes;
+  return { skBytes: rawBytes, suiteSpec };
 }
 
 function buildArchivalEd25519Transcript(
@@ -127,13 +228,30 @@ function buildArchivalEd25519Transcript(
 }
 
 /**
- * Generates an ultra-conservative 30-year archival signing keypair combining
- * `Ed25519` (RFC 8032) + `SLH-DSA-SHA2-128s` (NIST FIPS 205 stateless hash-based signature).
- *
- * Security of the post-quantum half relies strictly on SHA-256 preimage & collision resistance
- * with zero lattice assumptions.
+ * Generates an archival hybrid signing keypair (`Ed25519` + any of the 12 NIST FIPS 205 SLH-DSA sets).
+ * Defaults to `'ed25519-slh-dsa-sha2-128s'` (`arch:0x01`, 100% v1.0.0 compatible).
  */
-export function generateArchivalKeyPair(seed?: Uint8Array): ArchivalKeyPair {
+export function generateArchivalKeyPair(
+  seedOrOptions?:
+    | Uint8Array
+    | { seed?: Uint8Array; suite?: ArchivalSuiteId | SlhDsaParamSetId },
+  suiteArg?: ArchivalSuiteId | SlhDsaParamSetId
+): ArchivalKeyPair {
+  let seed: Uint8Array | undefined;
+  let suiteId: ArchivalSuiteId | SlhDsaParamSetId =
+    suiteArg ?? `ed25519-${DEFAULT_SLH_PARAM_SET}`;
+
+  if (seedOrOptions instanceof Uint8Array) {
+    seed = seedOrOptions;
+  } else if (seedOrOptions && typeof seedOrOptions === 'object') {
+    seed = seedOrOptions.seed;
+    if (seedOrOptions.suite !== undefined) {
+      suiteId = seedOrOptions.suite;
+    }
+  }
+
+  const suiteSpec = getArchivalSuite(suiteId);
+
   let effectiveSeed: Uint8Array;
   let generatedInternally = false;
 
@@ -141,34 +259,55 @@ export function generateArchivalKeyPair(seed?: Uint8Array): ArchivalKeyPair {
     if (!(seed instanceof Uint8Array)) {
       throw new PqcInvalidArgumentError('Archival seed must be a Uint8Array');
     }
-    if (seed.length !== ARCHIVAL_SEED_BYTE_LENGTH) {
-      throw new PqcKeyLengthError('Archival dual seed', ARCHIVAL_SEED_BYTE_LENGTH, seed.length);
+    if (seed.length !== suiteSpec.seedBytes) {
+      throw new PqcKeyLengthError(
+        `Archival ${suiteSpec.id} dual seed`,
+        suiteSpec.seedBytes,
+        seed.length
+      );
     }
     effectiveSeed = seed.slice();
   } else {
-    effectiveSeed = randomBytes(ARCHIVAL_SEED_BYTE_LENGTH);
+    effectiveSeed = randomBytes(suiteSpec.seedBytes);
     generatedInternally = true;
   }
 
   try {
     const edSeed = effectiveSeed.slice(0, ED25519_SECRET_KEY_BYTE_LENGTH);
-    const slhSeed = effectiveSeed.slice(ED25519_SECRET_KEY_BYTE_LENGTH, ARCHIVAL_SEED_BYTE_LENGTH);
+    const slhSeed = effectiveSeed.slice(
+      ED25519_SECRET_KEY_BYTE_LENGTH,
+      suiteSpec.seedBytes
+    );
 
     const edKeys = ed25519.keygen(edSeed);
-    const slhKeys = slh_dsa_sha2_128s.keygen(slhSeed);
+    const slhKeys = suiteSpec.slhSpec.impl.keygen(slhSeed);
 
     const publicKey = concatBytes(edKeys.publicKey, slhKeys.publicKey);
     const secretKey = concatBytes(edKeys.secretKey, slhKeys.secretKey);
     const kid = computeKeyId(publicKey);
+    const kidHex = formatKeyId(kid);
+    const publicKeyBase64Url = toBase64Url(publicKey);
 
-    zeroize(slhSeed);
+    const secretKeyHandle = new SecretKeyHandle(secretKey, {
+      kid: kidHex,
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      purpose: 'archival',
+    });
+
+    zeroize(edSeed, slhSeed);
 
     return {
+      suite: suiteSpec.id,
+      archAlgId: suiteSpec.archAlgId,
+      nistLevel: suiteSpec.nistLevel,
       publicKey,
       secretKey,
+      secretKeyHandle,
       kid,
-      kidHex: formatKeyId(kid),
-      publicKeyBase64Url: toBase64Url(publicKey),
+      kidHex,
+      publicKeyBase64Url,
+      prefixedPublicKey: `${PQPK1_PUBLIC_KEY_PREFIX}${publicKeyBase64Url}`,
       secretKeyBase64Url: toBase64Url(secretKey),
     };
   } finally {
@@ -178,59 +317,57 @@ export function generateArchivalKeyPair(seed?: Uint8Array): ArchivalKeyPair {
   }
 }
 
-/**
- * Flow 3: Archival Hash-Based Dual Document Signing (`Ed25519 + SLH-DSA-SHA2-128s`).
- *
- * Pre-hashes multi-megabyte documents with SHA-512 alongside file metadata
- * (`filename`, `mimeType`, `byteLength`, `signedAtUtc`) into a canonical JSON manifest,
- * then dual-signs the manifest under FIPS 205 context `"pqc-vibe:archival:v1"`.
- */
 export function signArchivalDocument(
   documentData: Uint8Array | string,
-  secretKey: Uint8Array | string | Pick<ArchivalKeyPair, 'secretKey'>,
+  secretKey:
+    | Uint8Array
+    | string
+    | SecretKeyHandle
+    | (Pick<ArchivalKeyPair, 'secretKey'> & { suite?: ArchivalSuiteId }),
   metadata: ArchivalDocumentMetadataInput = {}
 ): ArchivalSignatureBundle {
-  const skBytes = normalizeArchivalSecretKey(secretKey);
+  const { skBytes, suiteSpec } = extractArchivalSecretKey(secretKey, metadata.suite);
   const docBytes = toBytes(documentData);
 
-  const edSk = skBytes.subarray(0, ED25519_SECRET_KEY_BYTE_LENGTH);
-  const slhSk = skBytes.subarray(
-    ED25519_SECRET_KEY_BYTE_LENGTH,
-    ED25519_SECRET_KEY_BYTE_LENGTH + SLH_DSA_128S_SECRET_KEY_BYTE_LENGTH
-  );
-
-  const edPk = ed25519.getPublicKey(edSk);
-  const slhPk = slh_dsa_sha2_128s.getPublicKey(slhSk);
-  const combinedPk = concatBytes(edPk, slhPk);
-  const kidHex = formatKeyId(computeKeyId(combinedPk));
-
-  const sha512Hex = toHex(sha512(docBytes));
-  const signedAtUtc = metadata.signedAtUtc ?? new Date().toISOString();
-  if (Number.isNaN(Date.parse(signedAtUtc))) {
-    throw new PqcInvalidArgumentError(`Invalid ISO-8601 signedAtUtc timestamp: "${signedAtUtc}"`);
-  }
-
-  const manifest: ArchivalManifest = {
-    version: 'pqc-archival-v1',
-    algorithm: 'Ed25519+SLH-DSA-SHA2-128s',
-    kid: kidHex,
-    filename: metadata.filename ?? 'document.bin',
-    mimeType: metadata.mimeType ?? 'application/octet-stream',
-    byteLength: docBytes.length,
-    sha512: sha512Hex,
-    signedAtUtc,
-    ...(metadata.signerId !== undefined ? { signerId: metadata.signerId } : {}),
-  };
-
-  const manifestJson = JSON.stringify(manifest);
-  const manifestBytes = encodeUtf8(manifestJson);
-  const contextBytes = validateContextString(DOMAIN_ARCHIVAL_V1);
-  const extraEntropy = randomBytes(slh_dsa_sha2_128s.lengths.signRand ?? 16);
+  const extraEntropy = randomBytes(suiteSpec.slhSpec.signRandBytes);
 
   try {
+    const edSk = skBytes.subarray(0, ED25519_SECRET_KEY_BYTE_LENGTH);
+    const slhSk = skBytes.subarray(
+      ED25519_SECRET_KEY_BYTE_LENGTH,
+      suiteSpec.secretKeyBytes
+    );
+
+    const edPk = ed25519.getPublicKey(edSk);
+    const slhPk = suiteSpec.slhSpec.impl.getPublicKey(slhSk);
+    const combinedPk = concatBytes(edPk, slhPk);
+    const kidHex = formatKeyId(computeKeyId(combinedPk));
+
+    const sha512Hex = toHex(sha512(docBytes));
+    const signedAtUtc = metadata.signedAtUtc ?? new Date().toISOString();
+    if (Number.isNaN(Date.parse(signedAtUtc))) {
+      throw new PqcInvalidArgumentError(`Invalid ISO-8601 signedAtUtc timestamp: "${signedAtUtc}"`);
+    }
+
+    const manifest: ArchivalManifest = {
+      version: 'pqc-archival-v1',
+      algorithm: suiteSpec.manifestAlgorithmLabel,
+      kid: kidHex,
+      filename: metadata.filename ?? 'document.bin',
+      mimeType: metadata.mimeType ?? 'application/octet-stream',
+      byteLength: docBytes.length,
+      sha512: sha512Hex,
+      signedAtUtc,
+      ...(metadata.signerId !== undefined ? { signerId: metadata.signerId } : {}),
+    };
+
+    const manifestJson = JSON.stringify(manifest);
+    const manifestBytes = encodeUtf8(manifestJson);
+    const contextBytes = validateContextString(DOMAIN_ARCHIVAL_V1);
+
     const edTranscript = buildArchivalEd25519Transcript(manifestBytes, contextBytes);
     const edSig = ed25519.sign(edTranscript, edSk);
-    const slhSig = slh_dsa_sha2_128s.sign(manifestBytes, slhSk, {
+    const slhSig = suiteSpec.slhSpec.impl.sign(manifestBytes, slhSk, {
       context: contextBytes,
       extraEntropy,
     });
@@ -243,31 +380,55 @@ export function signArchivalDocument(
       signature,
       signatureBase64Url: toBase64Url(signature),
       kidHex,
+      suite: suiteSpec.id,
     };
   } finally {
-    zeroize(extraEntropy);
+    zeroize(skBytes, extraEntropy);
   }
 }
 
-/**
- * Verifies an archival dual-signed document bundle (`Ed25519 + SLH-DSA-SHA2-128s`).
- *
- * Enforces Strict AND-Verification:
- * 1. `documentData` byte length and SHA-512 digest match `manifest.byteLength` and `manifest.sha512`.
- * 2. `manifestJson` deserializes identically to `manifest` and matches `publicKey`'s `kid`.
- * 3. Both `Ed25519` (64B) AND `SLH-DSA-SHA2-128s` (7,856B) signatures verify under `"pqc-vibe:archival:v1"`.
- */
 export function verifyArchivalDocument(
   bundle: Pick<ArchivalSignatureBundle, 'manifestJson'> & {
     signature?: Uint8Array;
     signatureBase64Url?: string;
+    suite?: ArchivalSuiteId;
   },
   documentData: Uint8Array | string,
-  publicKey: Uint8Array | string
+  publicKey: Uint8Array | string,
+  options: VerifyArchivalOptions = {}
 ): boolean {
-  const pkBytes = normalizeArchivalPublicKey(publicKey);
-  const docBytes = toBytes(documentData);
+  let suiteSpec = getArchivalSuite(
+    options.suite ?? bundle?.suite ?? `ed25519-${DEFAULT_SLH_PARAM_SET}`
+  );
 
+  if (!options.suite && !bundle?.suite && typeof bundle?.manifestJson === 'string') {
+    try {
+      const peek = JSON.parse(bundle.manifestJson) as Record<string, unknown>;
+      if (typeof peek?.algorithm === 'string') {
+        const matched = SUITE_BY_MANIFEST_LABEL.get(peek.algorithm);
+        if (matched) {
+          suiteSpec = matched;
+        }
+      }
+    } catch {
+      // Handled below
+    }
+  }
+
+  const pkBytes = decodeArchivalPublicKey(publicKey, suiteSpec);
+  const expectedKidHex = formatKeyId(computeKeyId(pkBytes));
+
+  enforceArchivalSuitePolicy(
+    {
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      isHybrid: suiteSpec.isHybrid,
+      kidHex: expectedKidHex,
+    },
+    options.policy
+  );
+
+  const docBytes = toBytes(documentData);
   if (!bundle || typeof bundle.manifestJson !== 'string') {
     return false;
   }
@@ -285,7 +446,7 @@ export function verifyArchivalDocument(
     return false;
   }
 
-  if (sigBytes.length !== ARCHIVAL_SIGNATURE_BYTE_LENGTH) {
+  if (sigBytes.length !== suiteSpec.signatureBytes) {
     return false;
   }
 
@@ -295,13 +456,13 @@ export function verifyArchivalDocument(
   const edPk = pkBytes.subarray(0, ED25519_PUBLIC_KEY_BYTE_LENGTH);
   const slhPk = pkBytes.subarray(
     ED25519_PUBLIC_KEY_BYTE_LENGTH,
-    ED25519_PUBLIC_KEY_BYTE_LENGTH + SLH_DSA_128S_PUBLIC_KEY_BYTE_LENGTH
+    suiteSpec.publicKeyBytes
   );
 
   const edSig = sigBytes.subarray(0, ED25519_SIGNATURE_BYTE_LENGTH);
   const slhSig = sigBytes.subarray(
     ED25519_SIGNATURE_BYTE_LENGTH,
-    ARCHIVAL_SIGNATURE_BYTE_LENGTH
+    suiteSpec.signatureBytes
   );
 
   const edTranscript = buildArchivalEd25519Transcript(manifestBytes, contextBytes);
@@ -316,7 +477,7 @@ export function verifyArchivalDocument(
   }
 
   try {
-    slhValid = slh_dsa_sha2_128s.verify(slhSig, manifestBytes, slhPk, {
+    slhValid = suiteSpec.slhSpec.impl.verify(slhSig, manifestBytes, slhPk, {
       context: contextBytes,
     });
   } catch {
@@ -336,7 +497,7 @@ export function verifyArchivalDocument(
 
   if (
     parsedManifest.version !== 'pqc-archival-v1' ||
-    parsedManifest.algorithm !== 'Ed25519+SLH-DSA-SHA2-128s' ||
+    parsedManifest.algorithm !== suiteSpec.manifestAlgorithmLabel ||
     typeof parsedManifest.sha512 !== 'string' ||
     typeof parsedManifest.byteLength !== 'number' ||
     typeof parsedManifest.kid !== 'string'
@@ -344,7 +505,6 @@ export function verifyArchivalDocument(
     return false;
   }
 
-  const expectedKidHex = formatKeyId(computeKeyId(pkBytes));
   if (!constantTimeStringEqual(parsedManifest.kid, expectedKidHex)) {
     return false;
   }
@@ -358,6 +518,8 @@ export function verifyArchivalDocument(
 }
 
 export const pqcArchivalSign = {
+  suites: ARCHIVAL_SIGNATURE_SUITES,
+  getSuite: getArchivalSuite,
   generateKeyPair: generateArchivalKeyPair,
   signDocument: signArchivalDocument,
   verifyDocument: verifyArchivalDocument,

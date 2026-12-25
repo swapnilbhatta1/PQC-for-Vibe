@@ -1,5 +1,11 @@
-import { DOMAIN_TOKEN_V1, PQT1_TOKEN_PREFIX } from '../constants.js';
+import {
+  DOMAIN_TOKEN_V1,
+  PQT1_TOKEN_PREFIX,
+  type SignatureSuiteId,
+} from '../constants.js';
 import { PqcInvalidArgumentError, PqcTokenError } from '../errors.js';
+import type { KeyProvider } from '../keys/provider.js';
+import type { CryptoPolicy } from '../policy/crypto-policy.js';
 import {
   constantTimeStringEqual,
   decodeUtf8,
@@ -12,17 +18,15 @@ import {
 import { computeKeyId, formatKeyId } from '../utils/header.js';
 import {
   deriveSigningPublicKey,
-  normalizeSigningPublicKey,
+  resolveSigningPublicKeyAndSuite,
   signWithDomainContext,
+  validateContextString,
   verifyWithDomainContext,
-  type SigningKeyPair,
+  type SigningSecretKeyInput,
 } from './hybrid-sign.js';
 
 export interface IssueTokenOptions {
-  /**
-   * Token lifetime in seconds (e.g. `3600`) or shorthand (`"30s"`, `"15m"`, `"1h"`, `"7d"`).
-   * Defaults to `3600` (1 hour).
-   */
+  /** Token lifetime in seconds (e.g. `3600`) or shorthand (`"30s"`, `"15m"`, `"1h"`, `"7d"`). Defaults to `3600`. */
   expiresIn?: number | string;
   /** Expected audience (`aud`) claim */
   audience?: string;
@@ -34,19 +38,23 @@ export interface IssueTokenOptions {
   notBeforeUnix?: number;
   /** Unique token ID (`jti`); generated via 16 CSPRNG bytes if omitted */
   tokenId?: string;
-  /** Override current Unix time in seconds (useful for deterministic testing) */
+  /** Override current Unix time in seconds */
   nowUnixSeconds?: number;
+  /** Optional Hybrid Signature suite (`'ed25519-ml-dsa-44'`, `'ed25519-ml-dsa-65'`, `'p256-ml-dsa-65'`, `'ed25519-ml-dsa-87'`) */
+  suite?: SignatureSuiteId;
 }
 
 export interface VerifyTokenOptions {
-  /** Expected audience (`aud`) — fails verification if mismatched */
+  /** Expected audience (`aud`) */
   audience?: string;
-  /** Expected issuer (`iss`) — fails verification if mismatched */
+  /** Expected issuer (`iss`) */
   issuer?: string;
   /** Allowed clock skew in seconds (default: `0`) */
   clockSkewSeconds?: number;
   /** Override current Unix time in seconds */
   nowUnixSeconds?: number;
+  /** Optional downgrade-resistant `CryptoPolicy` */
+  policy?: Partial<CryptoPolicy>;
 }
 
 export interface StandardTokenClaims {
@@ -60,6 +68,8 @@ export interface StandardTokenClaims {
   exp: number;
   /** Unique token identifier */
   jti: string;
+  /** Optional hybrid suite tag when non-default suite is selected */
+  suite?: SignatureSuiteId;
   /** Optional issuer */
   iss?: string;
   /** Optional audience */
@@ -103,19 +113,11 @@ function parseDurationSeconds(expiresIn: number | string | undefined): number {
   throw new PqcInvalidArgumentError('Invalid expiresIn option');
 }
 
-/**
- * Issues a compact stateless Post-Quantum Token:
- * `pqt1.<base64url_payload>.<base64url_hybrid_sig>`
- *
- * Eliminates JWT `"alg": "none"` and RSA/HMAC algorithm-confusion vulnerabilities by removing
- * user-controlled algorithm headers entirely and binding the `Ed25519 + ML-DSA-65` dual signature
- * to FIPS 204 context `"pqc-vibe:token:v1"`.
- */
-export function issueToken<T extends Record<string, unknown>>(
+function buildTokenPayloadObject<T extends Record<string, unknown>>(
   claims: T,
-  secretKey: Uint8Array | string | Pick<SigningKeyPair, 'secretKey'>,
-  options: IssueTokenOptions = {}
-): string {
+  kidHex: string,
+  options: IssueTokenOptions
+): Record<string, unknown> {
   if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) {
     throw new PqcInvalidArgumentError('Token claims must be a plain JSON object');
   }
@@ -129,9 +131,6 @@ export function issueToken<T extends Record<string, unknown>>(
       : Math.floor(Date.now() / 1000);
   const ttlSeconds = parseDurationSeconds(options.expiresIn);
 
-  const publicKey = deriveSigningPublicKey(secretKey);
-  const kidHex = formatKeyId(computeKeyId(publicKey));
-
   const payloadObject: Record<string, unknown> = {
     ...claims,
     v: PQT1_TOKEN_PREFIX,
@@ -141,6 +140,9 @@ export function issueToken<T extends Record<string, unknown>>(
     jti: options.tokenId ?? toHex(randomBytes(16)),
   };
 
+  if (options.suite !== undefined && options.suite !== 'ed25519-ml-dsa-65') {
+    payloadObject.suite = options.suite;
+  }
   if (options.issuer !== undefined) {
     payloadObject.iss = options.issuer;
   }
@@ -153,12 +155,70 @@ export function issueToken<T extends Record<string, unknown>>(
   if (options.notBeforeUnix !== undefined) {
     payloadObject.nbf = Math.floor(options.notBeforeUnix);
   }
+  return payloadObject;
+}
+
+/**
+ * Issues a compact stateless Post-Quantum Token:
+ * `pqt1.<base64url_payload>.<base64url_hybrid_sig>`
+ */
+export function issueToken<T extends Record<string, unknown>>(
+  claims: T,
+  secretKey: SigningSecretKeyInput,
+  options: IssueTokenOptions = {}
+): string {
+  const publicKey = deriveSigningPublicKey(secretKey, options.suite);
+  const { suiteSpec } = resolveSigningPublicKeyAndSuite(publicKey, options.suite);
+  const kidHex = formatKeyId(computeKeyId(publicKey));
+
+  const payloadObject = buildTokenPayloadObject(claims, kidHex, {
+    ...options,
+    suite: suiteSpec.id,
+  });
 
   const payloadBase64Url = toBase64Url(encodeUtf8(JSON.stringify(payloadObject)));
   const signingInput = `${PQT1_TOKEN_PREFIX}.${payloadBase64Url}`;
-  const hybridSignature = signWithDomainContext(signingInput, secretKey, DOMAIN_TOKEN_V1);
+  const hybridSignature = signWithDomainContext(
+    signingInput,
+    secretKey,
+    DOMAIN_TOKEN_V1,
+    suiteSpec.id
+  );
 
   return `${signingInput}.${toBase64Url(hybridSignature)}`;
+}
+
+/**
+ * Issues a `PQT1` token asynchronously via a `KeyProvider` (e.g., `InMemoryKeyRingProvider`, `FileKeyRingProvider`, or KMS adapter).
+ */
+export async function issueTokenWithProvider<T extends Record<string, unknown>>(
+  claims: T,
+  provider: KeyProvider,
+  options: Omit<IssueTokenOptions, 'suite'> = {}
+): Promise<string> {
+  const keys = await provider.listKeys();
+  const activeSignKey = keys.find(
+    (k) =>
+      k.status === 'active' &&
+      (k.suite.includes('ml-dsa') || k.suite.startsWith('ed25519') || k.suite.startsWith('p256'))
+  );
+  if (!activeSignKey) {
+    throw new PqcInvalidArgumentError('KeyProvider has no active signing key');
+  }
+
+  const payloadObject = buildTokenPayloadObject(claims, activeSignKey.kid, {
+    ...options,
+    suite: activeSignKey.suite as SignatureSuiteId,
+  });
+  const payloadBase64Url = toBase64Url(encodeUtf8(JSON.stringify(payloadObject)));
+  const signingInput = `${PQT1_TOKEN_PREFIX}.${payloadBase64Url}`;
+  const contextBytes = validateContextString(DOMAIN_TOKEN_V1);
+
+  const { signature } = await provider.signWithActiveKey(
+    encodeUtf8(signingInput),
+    contextBytes
+  );
+  return `${signingInput}.${toBase64Url(signature)}`;
 }
 
 function internalVerifyToken<T extends Record<string, unknown>>(
@@ -166,8 +226,7 @@ function internalVerifyToken<T extends Record<string, unknown>>(
   publicKey: Uint8Array | string,
   options: VerifyTokenOptions = {}
 ): { ok: true; claims: VerifiedTokenClaims<T> } | { ok: false; reason: string; expired?: boolean } {
-  // Validate publicKey upfront so programmer key-length errors surface immediately
-  const pkBytes = normalizeSigningPublicKey(publicKey);
+  const { pkBytes, suiteSpec } = resolveSigningPublicKeyAndSuite(publicKey);
 
   if (typeof token !== 'string' || token.length === 0) {
     return { ok: false, reason: 'Token must be a non-empty string' };
@@ -183,13 +242,14 @@ function internalVerifyToken<T extends Record<string, unknown>>(
     return { ok: false, reason: 'Unsupported token version prefix' };
   }
 
-  // Cryptographic Doom Principle: verify hybrid Ed25519 + ML-DSA-65 signature BEFORE parsing JSON
+  // Cryptographic Doom Principle: enforce CryptoPolicy & verify hybrid signature BEFORE parsing JSON
   const signingInput = `${PQT1_TOKEN_PREFIX}.${payloadB64}`;
   const signatureValid = verifyWithDomainContext(
     signatureB64,
     signingInput,
     pkBytes,
-    DOMAIN_TOKEN_V1
+    DOMAIN_TOKEN_V1,
+    { suite: suiteSpec.id, policy: options.policy }
   );
   if (!signatureValid) {
     return { ok: false, reason: 'Hybrid signature verification failed' };
@@ -212,7 +272,10 @@ function internalVerifyToken<T extends Record<string, unknown>>(
     return { ok: false, reason: 'Mismatched payload protocol version' };
   }
   if ('alg' in obj && String(obj.alg).toLowerCase() === 'none') {
-    return { ok: false, reason: 'Rejected forbidden alg:none field' };
+    return { ok: false, reason: 'Rejected forbidden unsecured algorithm field' };
+  }
+  if (obj.suite !== undefined && obj.suite !== suiteSpec.id) {
+    return { ok: false, reason: 'Token payload suite does not match verification key suite' };
   }
 
   const expectedKidHex = formatKeyId(computeKeyId(pkBytes));
@@ -254,14 +317,6 @@ function internalVerifyToken<T extends Record<string, unknown>>(
   return { ok: true, claims: obj as VerifiedTokenClaims<T> };
 }
 
-/**
- * Verifies a `PQT1` hybrid-signed token and validates `exp`, `nbf`, `kid`, `iss`, and `aud`.
- *
- * Returns the strongly typed `VerifiedTokenClaims<T>` on success, or `false` if tampered,
- * expired, replayed from another domain context, or claim-mismatched.
- *
- * Returning literal `false` on failure prevents the JavaScript `{ valid: false }` truthiness footgun.
- */
 export function verifyToken<T extends Record<string, unknown> = Record<string, unknown>>(
   token: string,
   publicKey: Uint8Array | string,
@@ -271,10 +326,6 @@ export function verifyToken<T extends Record<string, unknown> = Record<string, u
   return res.ok ? res.claims : false;
 }
 
-/**
- * Exception-throwing variant of `verifyToken` for Express / Fastify / Next.js auth middleware.
- * Throws `PqcTokenError` if verification or expiration checks fail.
- */
 export function verifyTokenOrThrow<T extends Record<string, unknown> = Record<string, unknown>>(
   token: string,
   publicKey: Uint8Array | string,
@@ -290,8 +341,50 @@ export function verifyTokenOrThrow<T extends Record<string, unknown> = Record<st
   return res.claims;
 }
 
+/**
+ * Verifies a `PQT1` token against a multi-key `KeyProvider` (supporting active + `verify_only` rotated keys
+ * and rejecting `revoked` keys via `PqcPolicyViolationError`).
+ */
+export async function verifyTokenWithProvider<
+  T extends Record<string, unknown> = Record<string, unknown>,
+>(
+  token: string,
+  provider: KeyProvider,
+  options: VerifyTokenOptions = {}
+): Promise<VerifiedTokenClaims<T> | false> {
+  if (typeof token !== 'string') {
+    return false;
+  }
+  const segments = token.split('.');
+  if (segments.length !== 3 || segments[0] !== PQT1_TOKEN_PREFIX) {
+    return false;
+  }
+  // Peek only the 16-hex-char `kid` routing identifier to fetch the trusted verification key from KeyProvider;
+  // full signature verification still runs over raw segments BEFORE claims are trusted!
+  let candidateKid: string | null = null;
+  try {
+    const rawJson = decodeUtf8(fromBase64Url(segments[1]!));
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    if (typeof parsed?.kid === 'string' && /^[0-9a-f]{16}$/i.test(parsed.kid)) {
+      candidateKid = parsed.kid.toLowerCase();
+    }
+  } catch {
+    return false;
+  }
+  if (!candidateKid) {
+    return false;
+  }
+  const keyEntry = await provider.getVerificationPublicKey(candidateKid);
+  if (!keyEntry) {
+    return false;
+  }
+  return verifyToken<T>(token, keyEntry.publicKey, options);
+}
+
 export const pqcToken = {
   issue: issueToken,
+  issueWithProvider: issueTokenWithProvider,
   verify: verifyToken,
   verifyOrThrow: verifyTokenOrThrow,
+  verifyWithProvider: verifyTokenWithProvider,
 } as const;

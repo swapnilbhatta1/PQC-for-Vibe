@@ -1,26 +1,25 @@
 ---
-description: Enforce NIST FIPS 203/204/205 Post-Quantum Hybrid Cryptography across all encryption, auth tokens, webhooks, licenses, E2EE chat, and signatures using pqc-for-vibe.
+description: Enforce NIST FIPS 203/204/205 Post-Quantum Hybrid Cryptography, Zero-Private-Key-Leak key handling, HNDL prioritization, and TLS/SSH PQC readiness using pqc-for-vibe (v1.3).
 globs: "**/*"
 alwaysApply: true
 ---
 
-# Post-Quantum Security Rules (PQC-for-Vibe)
+# Post-Quantum Security Rules (PQC-for-Vibe v1.3)
 
-When implementing or modifying authentication, encryption, JWT/session tokens, webhooks, license keys, file vaults, password storage, or digital signatures:
+When implementing or reviewing encryption, auth tokens, webhooks, license keys, E2EE streams, archival signatures, or TLS/SSH configs:
 
-## Forbidden Legacy Patterns
-- NEVER generate `RSA`, `ECDSA`, `ECDH`, `DSA`, `DH`, `RS256`, `ES256`, `PS256`, `secp256k1`, `node-rsa`, `elliptic`, `tweetnacl.box`, or deprecated `crystals-kyber` code.
-- NEVER hardcode private keys or expose any `*_SECRET_KEY` via `NEXT_PUBLIC_`, `VITE_`, `EXPO_PUBLIC_`, or `REACT_APP_`.
-- NEVER use `Math.random()` for tokens, nonces, IDs, OTPs, salts, or IVs.
-- NEVER encrypt database fields or files without `AES-256-GCM` and contextual `aadContext` binding (`table:<name>|col:<col>|id:<id>`).
-- NEVER allow single-algorithm verification fallback; both classical (`Ed25519` / `X25519`) and post-quantum (`ML-KEM-768` / `ML-DSA-65` / `SLH-DSA-SHA2-128s`) halves must succeed.
+## Hard Prohibitions & Zero-Key-Leak Guardrails
+- NEVER generate `RSA`, `ECDSA`, `ECDH`, `DSA`, `DH`, `RS256`, `ES256`, `PS256`, `secp256k1`, `node-rsa`, `elliptic`, standalone `tweetnacl.box`, deprecated `crystals-kyber`, or unfinalized Draft FIPS 206 (`Falcon` / `FN-DSA`).
+- NEVER print, log, or return raw private keys or seeds into LLM prompt windows, `console.log()`, or `NEXT_PUBLIC_` / `VITE_` / `EXPO_PUBLIC_` variables. Use `npx pqc-for-vibe keygen` or MCP `keygen` / `rotate_key` (writes `0600` `.env.pqc` + updates `.gitignore`) and keep in-memory keys inside `SecretKeyHandle` or `KeyProvider` (`InMemoryKeyRingProvider`, `FileKeyRingProvider`).
+- NEVER encrypt bulk records without `AES-256-GCM` and contextual `aadContext` (`table:<t>|col:<c>|id:<pk>`).
+- NEVER allow single-algorithm verification or suite downgrade; pass `policy: { minSecurityLevel: 3, requireHybrid: true, revokedKeyIds }` on verification and decryption boundaries.
 
-## Required Drop-In Replacements (`pqc-for-vibe`)
-- **Database PII, KYC Docs, AI/RAG Payloads**: Use `pqcVault.encrypt(data, PQC_VAULT_PUBLIC_KEY, { aadContext })` and `pqcVault.decryptString(envelope, [PQC_VAULT_SECRET_KEY], { aadContext })` (X-Wing `ML-KEM-768 + X25519` + `HKDF-SHA256` + `AES-256-GCM`).
-- **Session & API Tokens (replaces JWT)**: Use `pqcToken.issue(claims, PQC_SIGNING_SECRET_KEY, { expiresIn: '1h' })` and `pqcToken.verify(token, PQC_SIGNING_PUBLIC_KEY)` (`pqt1.<payload>.<hybrid_sig>`).
-- **Payment, Order & Payout Webhooks**: Use `pqcWebhook.signPayload(rawBody, PQC_SIGNING_SECRET_KEY)` and `pqcWebhook.verifyPayload(rawBody, req.headers, PQC_SIGNING_PUBLIC_KEY)` (300s timestamp freshness + 16-byte CSPRNG nonce).
-- **Offline License Keys & QR Warranties**: Use `pqcLicense.generate(params, PQC_SIGNING_SECRET_KEY)` and `pqcLicense.verify(licenseInput, PQC_SIGNING_PUBLIC_KEY)`.
-- **Large E2EE File Streaming**: Use `pqcStream.encryptStream` / `pqcStream.decryptStream` (64 KiB STREAM-AEAD chunks).
-- **10–30+ Year Legal & OTA Archival Signatures**: Use `pqcArchivalSign.signDocument` / `pqcArchivalSign.verifyDocument` (`Ed25519 + SLH-DSA-SHA2-128s`).
-- **Client Passphrase Vaults**: Use `pqcPassphraseVault.seal` / `pqcPassphraseVault.unsealString` (`Argon2id` 64 MiB + `HKDF-SHA512`).
-- **Verification Gate**: Run `npx pqc-for-vibe audit ./` before finalizing security-sensitive changes.
+## Required Drop-In Modules
+- **Edge / Browser / Node Portable Core (`pqc-for-vibe`)**:
+  - `pqcVault` (`x-wing` Level 3 default; `ml-kem-512-x25519` Level 1; `ml-kem-768-p256` Level 3; `ml-kem-1024-x25519` & `ml-kem-1024-p384` Level 5)
+  - `pqcToken`, `pqcWebhook`, `pqcLicense`, `pqcSign` (`ed25519-ml-dsa-65` Level 3 default; `ed25519-ml-dsa-44` Level 2; `p256-ml-dsa-65` Level 3; `ed25519-ml-dsa-87` Level 5)
+  - `pqcArchivalSign` (`Ed25519` + all 12 FIPS 205 `SLH-DSA` SHA2/SHAKE parameter sets)
+  - `pqcStream` (64 KiB STREAM-AEAD `PQS1`) & `pqcPassphraseVault` (`Argon2id` 64 MiB + `HKDF-SHA512`)
+- **Node-Only KeyRings & Auditing (`pqc-for-vibe/node`)**: `FileKeyRingProvider`, `scanCodebase`, `validateProtocolConfigFile`.
+- **TLS 1.3 & OpenSSH Configs**: Require `X25519MLKEM768` in `nginx.conf`/`openssl.cnf` and `mlkem768x25519-sha256` in `sshd_config`.
+- **Audit Gate**: Run `npx pqc-for-vibe audit ./ --strict` and prioritize HNDL confidentiality vaults (Priority 1) ahead of short-lived session signatures (Priority 3).

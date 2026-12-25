@@ -18,7 +18,10 @@ export type PqcErrorCode =
   | 'PQC_TOKEN_INVALID'
   | 'PQC_WEBHOOK_VERIFICATION_FAILED'
   | 'PQC_LICENSE_INVALID'
-  | 'PQC_INVALID_ARGUMENT';
+  | 'PQC_INVALID_ARGUMENT'
+  | 'PQC_POLICY_VIOLATION'
+  | 'PQC_KEY_DISPOSED'
+  | 'PQC_UNSUPPORTED_ALGORITHM';
 
 export class PqcError extends Error {
   public readonly code: PqcErrorCode;
@@ -69,7 +72,8 @@ export class PqcKeyIdMismatchError extends PqcError {
 }
 
 /**
- * Thrown when binary wire magic bytes, algorithm IDs, or Base64URL encodings are malformed.
+ * Thrown when binary wire magic bytes, algorithm IDs, FIPS 203 modulus bounds,
+ * or Base64URL encodings are malformed.
  */
 export class PqcWireFormatError extends PqcError {
   constructor(message: string = 'Malformed PQC wire envelope') {
@@ -122,5 +126,40 @@ export class PqcLicenseError extends PqcError {
 export class PqcInvalidArgumentError extends PqcError {
   constructor(message: string) {
     super('PQC_INVALID_ARGUMENT', message);
+  }
+}
+
+/**
+ * Thrown fast before cryptographic verification/decapsulation when an envelope, token, or key
+ * violates an active `CryptoPolicy` (e.g., downgraded `algId` below `minSecurityLevel`,
+ * disallowed algorithm suite, pure-PQC when `requireHybrid` is true, or revoked `kid`).
+ */
+export class PqcPolicyViolationError extends PqcError {
+  public readonly reason: string;
+
+  constructor(reason: string) {
+    super('PQC_POLICY_VIOLATION', `Cryptographic policy violation: ${reason}`);
+    this.reason = reason;
+  }
+}
+
+/**
+ * Thrown when attempting to use a `SecretKeyHandle` after `.zeroize()` has disposed its key material.
+ */
+export class PqcKeyDisposedError extends PqcError {
+  constructor(kid?: string) {
+    super(
+      'PQC_KEY_DISPOSED',
+      `SecretKeyHandle has been zeroized and disposed${kid ? ` (kid=${kid})` : ''}`
+    );
+  }
+}
+
+/**
+ * Thrown when requesting an excluded or draft algorithm (such as FN-DSA / Falcon Draft FIPS 206).
+ */
+export class PqcUnsupportedAlgorithmError extends PqcError {
+  constructor(message: string) {
+    super('PQC_UNSUPPORTED_ALGORITHM', message);
   }
 }

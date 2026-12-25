@@ -1,24 +1,22 @@
-# CLAUDE.md — PQC-for-Vibe Project Memory & Cryptographic Guidelines
+# CLAUDE.md — PQC-for-Vibe (v1.3) Project Memory & Architecture Guide
 
-## Mission
-`PQC-for-Vibe` (`pqc-for-vibe`) is the open-source Post-Quantum Cryptography Agent Skill, Hybrid FIPS 203/204/205 SDK, CycloneDX CBOM Auditor, and MCP Server for Vibe Coding.
+## Identity & Scope Guardrails
+`PQC-for-Vibe` (`pqc-for-vibe` v1.3.0) unites reference-grade NIST FIPS 203/204/205 hybrid cryptography with zero-friction Vibe-Coding guardrails across Node.js, Bun, Deno, Cloudflare Workers, Vercel Edge, and Browsers.
 
-## Architecture & Commands
-- `npm install` — Install dependencies (`@noble/post-quantum`, `@noble/curves`, `@noble/hashes`, `@modelcontextprotocol/sdk`, `zod`).
-- `npm run typecheck` — Strict TypeScript verification (`tsc --noEmit`).
-- `npm test` — Run full Vitest unit, bit-flip tamper, partial-forgery, cross-context replay, and scanner test suites.
-- `npm run bench` — Run Vitest cryptographic throughput benchmarks.
-- `npm run build` — Bundle ESM (`dist/index.js`), CJS (`dist/index.cjs`), `.d.ts` declarations, and executable CLI (`dist/cli.js`) via `tsup`.
-- `node ./dist/cli.js audit ./src --strict` — Self-audit the codebase for quantum readiness.
+- **100% v1.0.0 Backward Compatibility**: Frozen v1.0.0 wire formats (`PQV1` `algId=0x01`, `PQP1`, `PQS1`, `pqt1`, `PQLIC-` / `.pqlic`) are locked permanently by `tests/backward-compat-v1.0.test.ts`.
+- **Strict Runtime Portability**: `src/index.ts` (`dist/index.js`) and `src/core/index.ts` (`dist/core.js`) must contain **zero** `node:fs`, `node:path`, or `node:child_process` imports (enforced in CI). Node filesystem keyrings and file scanners live under `src/node.ts` (`pqc-for-vibe/node`), `src/cli/*`, and `src/mcp/*`.
+- **Zero Cloud/Native Dependency Bloat**: Only `@noble/post-quantum`, `@noble/curves`, `@noble/hashes`, `@modelcontextprotocol/sdk`, and `zod` in runtime `dependencies`; `fast-check`, `typescript`, `vitest`, and `tsup` in `devDependencies`.
 
-## Cryptographic Invariants (Never Violate)
-1. **Zero Custom Primitives**: Use only `@noble/post-quantum` (`ml_kem768_x25519`, `ml_dsa65`, `slh_dsa_sha2_128s`), `@noble/curves` (`ed25519`, `x25519`), `@noble/hashes` (`sha256`, `sha512`, `hkdf`, `argon2idAsync`), and WebCrypto `crypto.subtle` (`AES-GCM` 256-bit).
-2. **Mandatory Hybrid Mode**:
-   - Flow 1 (`src/vault/hybrid-vault.ts`): X-Wing (`ML-KEM-768 + X25519`) + `HKDF-SHA256` (`pqc-vibe:envelope:kek:v1`) + `AES-256-GCM` 2-tier DEK/KEK envelope with 53-byte `PQV1` header and `SHA256(header || aadContext)` AAD binding.
-   - Flow 2 (`src/sign/*`): `Ed25519 (64B) || ML-DSA-65 (3,309B)` = 3,373B dual signature with mandatory FIPS 204 `context` (`<= 255B`) bound across both Ed25519 and ML-DSA-65 transcripts, and **Strict AND-Verification**.
-   - Flow 3 (`src/sign/archival.ts`): `Ed25519 (64B) || SLH-DSA-SHA2-128s (7,856B)` = 7,920B dual signature over canonical SHA-512 document manifest (`pqc-vibe:archival:v1`).
-   - Flow 4 (`src/vault/passphrase-vault.ts`): `Argon2id` (64 MiB, 3 passes, 1 lane, 64B output) -> `HKDF-SHA512` split into `hybridKemSeed` (32B) and `localMasterKey` (32B).
-3. **Uniform Oracle-Free Errors & Zeroization**:
-   - Always `zeroize()` ephemeral `DEK`, `KEK`, `sharedSecret`, and seed buffers inside `finally` blocks.
-   - All envelope decryption/authentication failures must throw `PqcAuthenticationError("Envelope authentication failed")`.
-   - `pqcToken.verify` and `pqcLicense.verify` return verified claims or literal `false` (never a truthy `{ valid: false }` object).
+## Commands
+- `npm run typecheck` — Strict TypeScript compiler check (`tsc --noEmit`).
+- `npm test` — Full Vitest suite (v1.0 backward-compat, vault/sign/scanner, policy/keys/zero-leak MCP, AST/HNDL/protocol configs, and PQC Testing Lab).
+- `npm run test:lab` — Dedicated NIST ACVP KATs, Wycheproof modulus/oracle/split-tamper matrix, and `fast-check` property fuzzing (`tests/lab/*`).
+- `npm run bench` — Multi-level (NIST Level 1/2/3/5) throughput benchmarks.
+- `npm run build` — Bundles `.`, `./core`, `./node` (ESM + CJS + `.d.ts`) and `./dist/cli.js`.
+- `npm run audit:self` — Strict AST + HNDL self-audit (`node ./dist/cli.js audit ./src --strict`).
+
+## Core Architectural Invariants
+1. **FIPS 203 §7.2 Modulus Validation**: Every pure and hybrid ML-KEM encapsulation checks all 12-bit polynomial coefficients `< q (3329)` before lattice math.
+2. **Draft FIPS 206 Exclusion**: `FN-DSA` / `Falcon` is intentionally excluded from production suites due to draft status and IEEE-754 floating-point Gaussian sampling side-channel risks in JS.
+3. **Zero-Private-Key-Leak Tooling**: MCP `keygen`/`rotate_key` and default CLI `keygen` save secrets directly to `.env.pqc` (`0o600`) + update `.gitignore`, never emitting secret keys into LLM prompt outputs or stdout. Runtime keys wrap in `SecretKeyHandle` (auto-redacted `inspect`/`toJSON` + `.zeroize()`).
+4. **Downgrade-Resistant `CryptoPolicy`**: Enforces `minSecurityLevel`, `requireHybrid`, `allowed*Suites`, `allowedKeyIds`, and `revokedKeyIds` before expensive lattice verification/decapsulation.

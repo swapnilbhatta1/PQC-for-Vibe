@@ -1,28 +1,32 @@
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import {
   AES_GCM_IV_BYTE_LENGTH,
-  ALG_ID_XWING_HKDF_AES256GCM,
+  AES_GCM_TAG_BYTE_LENGTH,
   DEK_BYTE_LENGTH,
   DOMAIN_ENVELOPE_KEK_V1,
   HKDF_SALT_BYTE_LENGTH,
+  HYBRID_KEM_SEED_BYTE_LENGTH,
   KEK_BYTE_LENGTH,
+  PQPK1_PUBLIC_KEY_PREFIX,
   PQV1_HEADER_BYTE_LENGTH,
   PQV1_MAGIC,
-  PQV1_MIN_ENVELOPE_BYTE_LENGTH,
   PQV1_STRING_PREFIX,
   WRAPPED_DEK_BYTE_LENGTH,
-  XWING_CIPHERTEXT_BYTE_LENGTH,
-  XWING_PUBLIC_KEY_BYTE_LENGTH,
-  XWING_SECRET_KEY_BYTE_LENGTH,
+  type KemSuiteId,
+  type NistSecurityLevel,
 } from '../constants.js';
 import {
   PqcAuthenticationError,
   PqcInvalidArgumentError,
+  PqcKeyDisposedError,
   PqcKeyLengthError,
+  PqcPolicyViolationError,
   PqcWireFormatError,
 } from '../errors.js';
+import { isSecretKeyHandle, SecretKeyHandle } from '../keys/handle.js';
+import { isKeyProvider, type KeyProvider } from '../keys/provider.js';
+import { enforceKemSuitePolicy, type CryptoPolicy } from '../policy/crypto-policy.js';
 import {
   concatBytes,
   constantTimeEqual,
@@ -43,20 +47,38 @@ import {
   serializePqv1Header,
   type ParsedPqv1Header,
 } from '../utils/header.js';
+import {
+  getHybridKemSuite,
+  getHybridKemSuiteByAlgId,
+  HYBRID_KEM_SUITES,
+  inferHybridKemSuiteFromPublicKey,
+  validateHybridKemPublicKey,
+  type HybridKemSuiteSpec,
+} from './kem-suites.js';
 
 const KEK_INFO_BYTES = encodeUtf8(DOMAIN_ENVELOPE_KEK_V1);
 
 export interface EncryptionKeyPair {
-  /** 1,216-byte X-Wing (ML-KEM-768 + X25519) encapsulation public key */
+  /** Hybrid KEM suite identifier (default: `'x-wing'`) */
+  suite: KemSuiteId;
+  /** NIST Post-Quantum Security Level (`1 | 3 | 5`) */
+  nistLevel: NistSecurityLevel;
+  /** Wire `algId` byte (`0x01..0x05`) */
+  algId: number;
+  /** Hybrid encapsulation public key (`832` / `1,216` / `1,249` / `1,600` / `1,665` bytes) */
   publicKey: Uint8Array;
-  /** 32-byte X-Wing expandable secret seed */
+  /** 32-byte expandable hybrid secret seed */
   secretKey: Uint8Array;
+  /** Auto-redacted secret key handle preventing accidental console/JSON leaks */
+  secretKeyHandle: SecretKeyHandle;
   /** 8-byte Key ID: SHA-256(publicKey)[0..8] */
   kid: Uint8Array;
   /** 16-char lowercase hex representation of `kid` */
   kidHex: string;
   /** Base64URL-encoded public key for env vars & config files */
   publicKeyBase64Url: string;
+  /** Prefixed `pqpk1$<base64url>` public key */
+  prefixedPublicKey: string;
   /** Base64URL-encoded secret key for server-side secret managers */
   secretKeyBase64Url: string;
 }
@@ -65,13 +87,19 @@ export interface EncryptVaultOptions {
   /**
    * Contextual Additional Authenticated Data (AAD), e.g.:
    * `"table:users|col:phone|user_id:42"`
-   * Prevents attacker ciphertext copy-paste attacks across database rows or columns.
    */
   aadContext?: string | Uint8Array;
+  /**
+   * Optional Hybrid KEM suite selection (`'x-wing'`, `'ml-kem-512-x25519'`, `'ml-kem-768-p256'`,
+   * `'ml-kem-1024-x25519'`, `'ml-kem-1024-p384'`). Auto-inferred from `recipientPublicKey` length if omitted.
+   */
+  suite?: KemSuiteId;
+  /** Optional policy enforced before encryption */
+  policy?: Partial<CryptoPolicy>;
 }
 
 export interface EncryptedVaultEnvelope {
-  /** Compact binary PQV1 wire envelope (`53 + 1120 + 48 + N + 16` bytes) */
+  /** Compact binary PQV1 wire envelope */
   bytes: Uint8Array;
   /** Drop-in database TEXT / JSON representation: `pqv1$<base64url>` */
   serialized: string;
@@ -79,57 +107,66 @@ export interface EncryptedVaultEnvelope {
   kid: Uint8Array;
   /** 16-char hex Key ID */
   kidHex: string;
+  /** Hybrid KEM suite used */
+  suite: KemSuiteId;
+  /** Wire `algId` byte */
+  algId: number;
 }
 
 export type DecryptionKeyCandidate =
   | Uint8Array
   | string
-  | Pick<EncryptionKeyPair, 'secretKey'>;
+  | SecretKeyHandle
+  | (Pick<EncryptionKeyPair, 'secretKey'> & { suite?: KemSuiteId });
 
 export interface DecryptVaultOptions {
-  /**
-   * Must match the exact `aadContext` supplied during `encryptVault`.
-   */
+  /** Must match the exact `aadContext` supplied during `encryptVault`. */
   aadContext?: string | Uint8Array;
+  /** Optional downgrade-resistant `CryptoPolicy` (minSecurityLevel, allowedKemSuites, revokedKeyIds) */
+  policy?: Partial<CryptoPolicy>;
 }
 
-function normalizePublicKey(publicKey: Uint8Array | string): Uint8Array {
-  const bytes = typeof publicKey === 'string' ? fromBase64Url(publicKey) : publicKey;
-  if (!(bytes instanceof Uint8Array)) {
-    throw new PqcInvalidArgumentError('recipientPublicKey must be a Uint8Array or Base64URL string');
+function decodePublicKeyBytes(publicKey: Uint8Array | string): Uint8Array {
+  if (typeof publicKey === 'string') {
+    const raw = publicKey.startsWith(PQPK1_PUBLIC_KEY_PREFIX)
+      ? publicKey.slice(PQPK1_PUBLIC_KEY_PREFIX.length)
+      : publicKey;
+    return fromBase64Url(raw);
   }
-  if (bytes.length !== XWING_PUBLIC_KEY_BYTE_LENGTH) {
-    throw new PqcKeyLengthError(
-      'X-Wing recipientPublicKey',
-      XWING_PUBLIC_KEY_BYTE_LENGTH,
-      bytes.length
-    );
+  if (publicKey instanceof Uint8Array) {
+    return publicKey;
   }
-  return bytes;
+  throw new PqcInvalidArgumentError('recipientPublicKey must be a Uint8Array, Base64URL string, or KeyProvider');
 }
 
-function normalizeSecretKey(secretKey: DecryptionKeyCandidate): Uint8Array {
+function extractSecretSeedBytes(candidate: DecryptionKeyCandidate): Uint8Array {
+  if (isSecretKeyHandle(candidate)) {
+    return candidate.useSecretBytes((b) => b.slice());
+  }
   const raw =
-    typeof secretKey === 'object' && !(secretKey instanceof Uint8Array)
-      ? secretKey.secretKey
-      : secretKey;
+    typeof candidate === 'object' && !(candidate instanceof Uint8Array)
+      ? candidate.secretKey
+      : candidate;
   const bytes = typeof raw === 'string' ? fromBase64Url(raw) : raw;
   if (!(bytes instanceof Uint8Array)) {
-    throw new PqcInvalidArgumentError('recipientSecretKey must be a Uint8Array or Base64URL string');
+    throw new PqcInvalidArgumentError(
+      'recipientSecretKey must be a Uint8Array, Base64URL string, SecretKeyHandle, or KeyProvider'
+    );
   }
-  if (bytes.length !== XWING_SECRET_KEY_BYTE_LENGTH) {
+  if (bytes.length !== HYBRID_KEM_SEED_BYTE_LENGTH) {
     throw new PqcKeyLengthError(
-      'X-Wing recipientSecretKey',
-      XWING_SECRET_KEY_BYTE_LENGTH,
+      'Hybrid KEM recipientSecretKey',
+      HYBRID_KEM_SEED_BYTE_LENGTH,
       bytes.length
     );
   }
-  return bytes;
+  return bytes.slice();
 }
 
-function resolveMatchingSecretKey(
+function resolveMatchingSecretKeyForSuite(
   keyOrKeyRing: DecryptionKeyCandidate | readonly DecryptionKeyCandidate[],
-  targetKid: Uint8Array
+  targetKid: Uint8Array,
+  suiteSpec: HybridKemSuiteSpec
 ): Uint8Array {
   const candidates = Array.isArray(keyOrKeyRing)
     ? (keyOrKeyRing as readonly DecryptionKeyCandidate[])
@@ -139,18 +176,26 @@ function resolveMatchingSecretKey(
     throw new PqcInvalidArgumentError('At least one decryption secret key must be provided');
   }
 
-  // Validate all candidate lengths upfront so malformed key arguments fail deterministically
-  const normalizedKeys = candidates.map((c) => normalizeSecretKey(c));
+  const detachedSeeds = candidates.map((c) => extractSecretSeedBytes(c));
 
-  for (const sk of normalizedKeys) {
-    const pk = ml_kem768_x25519.getPublicKey(sk);
+  for (let i = 0; i < detachedSeeds.length; i++) {
+    const sk = detachedSeeds[i]!;
+    const pk = suiteSpec.impl.getPublicKey(sk);
     const candidateKid = computeKeyId(pk);
     if (constantTimeEqual(candidateKid, targetKid)) {
+      // Zeroize non-selected candidate copies
+      for (let j = 0; j < detachedSeeds.length; j++) {
+        if (j !== i) {
+          zeroize(detachedSeeds[j]);
+        }
+      }
       return sk;
     }
   }
 
-  // Uniform error to prevent leaking which keys are loaded in the server keyring
+  for (const sk of detachedSeeds) {
+    zeroize(sk);
+  }
   throw new PqcAuthenticationError();
 }
 
@@ -207,13 +252,27 @@ async function aes256GcmDecrypt(
 }
 
 /**
- * Generates an X-Wing (`ML-KEM-768 + X25519`) hybrid encryption keypair.
- *
- * - `publicKey`: 1,216 bytes (1,184B ML-KEM-768 + 32B X25519)
- * - `secretKey`: 32-byte expandable X-Wing seed
- * - `kid`: 8-byte Key Identifier (`SHA256(publicKey)[0..8]`)
+ * Generates a Hybrid KEM encryption keypair across NIST Levels 1, 3, or 5.
+ * Defaults to `'x-wing'` (`ML-KEM-768 + X25519`, Level 3, `algId = 0x01`, 100% v1.0.0 compatible).
  */
-export function generateEncryptionKeyPair(seed?: Uint8Array): EncryptionKeyPair {
+export function generateEncryptionKeyPair(
+  seedOrOptions?: Uint8Array | { seed?: Uint8Array; suite?: KemSuiteId },
+  suiteArg?: KemSuiteId
+): EncryptionKeyPair {
+  let seed: Uint8Array | undefined;
+  let suiteId: KemSuiteId = suiteArg ?? 'x-wing';
+
+  if (seedOrOptions instanceof Uint8Array) {
+    seed = seedOrOptions;
+  } else if (seedOrOptions && typeof seedOrOptions === 'object') {
+    seed = seedOrOptions.seed;
+    if (seedOrOptions.suite !== undefined) {
+      suiteId = seedOrOptions.suite;
+    }
+  }
+
+  const suiteSpec = getHybridKemSuite(suiteId);
+
   let internalSeed: Uint8Array | null = null;
   try {
     let effectiveSeed: Uint8Array;
@@ -221,24 +280,38 @@ export function generateEncryptionKeyPair(seed?: Uint8Array): EncryptionKeyPair 
       if (!(seed instanceof Uint8Array)) {
         throw new PqcInvalidArgumentError('seed must be a Uint8Array');
       }
-      if (seed.length !== XWING_SECRET_KEY_BYTE_LENGTH) {
-        throw new PqcKeyLengthError('X-Wing seed', XWING_SECRET_KEY_BYTE_LENGTH, seed.length);
+      if (seed.length !== suiteSpec.secretKeyBytes) {
+        throw new PqcKeyLengthError(`${suiteSpec.id} seed`, suiteSpec.secretKeyBytes, seed.length);
       }
       effectiveSeed = seed;
     } else {
-      internalSeed = randomBytes(XWING_SECRET_KEY_BYTE_LENGTH);
+      internalSeed = randomBytes(suiteSpec.secretKeyBytes);
       effectiveSeed = internalSeed;
     }
 
-    const { publicKey, secretKey } = ml_kem768_x25519.keygen(effectiveSeed);
+    const { publicKey, secretKey } = suiteSpec.impl.keygen(effectiveSeed);
     const kid = computeKeyId(publicKey);
+    const kidHex = formatKeyId(kid);
+    const publicKeyBase64Url = toBase64Url(publicKey);
+
+    const secretKeyHandle = new SecretKeyHandle(secretKey, {
+      kid: kidHex,
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      purpose: 'kem',
+    });
 
     return {
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      algId: suiteSpec.algId,
       publicKey,
       secretKey,
+      secretKeyHandle,
       kid,
-      kidHex: formatKeyId(kid),
-      publicKeyBase64Url: toBase64Url(publicKey),
+      kidHex,
+      publicKeyBase64Url,
+      prefixedPublicKey: `${PQPK1_PUBLIC_KEY_PREFIX}${publicKeyBase64Url}`,
       secretKeyBase64Url: toBase64Url(secretKey),
     };
   } finally {
@@ -247,27 +320,60 @@ export function generateEncryptionKeyPair(seed?: Uint8Array): EncryptionKeyPair 
 }
 
 /**
- * Reconstructs a full `EncryptionKeyPair` (including `publicKey` and `kid`) from a 32-byte secret key.
+ * Reconstructs a full `EncryptionKeyPair` from a 32-byte secret key seed or `SecretKeyHandle`.
  */
 export function encryptionKeyPairFromSecretKey(
-  secretKey: Uint8Array | string
+  secretKey: Uint8Array | string | SecretKeyHandle,
+  suite: KemSuiteId = 'x-wing'
 ): EncryptionKeyPair {
-  const sk = normalizeSecretKey(secretKey);
-  return generateEncryptionKeyPair(sk);
+  const sk = extractSecretSeedBytes(secretKey);
+  try {
+    return generateEncryptionKeyPair({ seed: sk, suite });
+  } finally {
+    zeroize(sk);
+  }
 }
 
 /**
- * Flow 1: Hybrid Key Encapsulation & 2-Tier DEK/KEK Envelope Encryption (`PQV1`).
+ * Flow 1: Multi-Level Hybrid Key Encapsulation & 2-Tier DEK/KEK Envelope Encryption (`PQV1`).
  *
- * Wire layout:
- * `header (53B) || kemCipherText (1120B) || wrappedDek (48B) || encryptedPayload (N + 16B)`
+ * Accepts a raw `Uint8Array` public key, Base64URL / `pqpk1$` string, or an async `KeyProvider`.
+ * Strictly enforces FIPS 203 §7.2 encapsulation-key modulus bounds (`coeff < 3329`) before running lattice math.
  */
 export async function encryptVault(
   plaintext: Uint8Array | string,
-  recipientPublicKey: Uint8Array | string,
+  recipientPublicKeyOrProvider: Uint8Array | string | KeyProvider,
   options: EncryptVaultOptions = {}
 ): Promise<EncryptedVaultEnvelope> {
-  const pk = normalizePublicKey(recipientPublicKey);
+  let pk: Uint8Array;
+  let suiteSpec: HybridKemSuiteSpec;
+
+  if (isKeyProvider(recipientPublicKeyOrProvider)) {
+    const active = await recipientPublicKeyOrProvider.getActiveEncryptionPublicKey(options.suite);
+    pk = active.publicKey;
+    suiteSpec = inferHybridKemSuiteFromPublicKey(
+      pk,
+      options.suite ?? (active.metadata.suite as KemSuiteId)
+    );
+  } else {
+    pk = decodePublicKeyBytes(recipientPublicKeyOrProvider);
+    suiteSpec = inferHybridKemSuiteFromPublicKey(pk, options.suite);
+  }
+
+  validateHybridKemPublicKey(pk, suiteSpec);
+  const kid = computeKeyId(pk);
+  const kidHex = formatKeyId(kid);
+
+  enforceKemSuitePolicy(
+    {
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      isHybrid: suiteSpec.isHybrid,
+      kidHex,
+    },
+    options.policy
+  );
+
   const dataBytes = toBytes(plaintext);
 
   const dek = randomBytes(DEK_BYTE_LENGTH);
@@ -279,16 +385,15 @@ export async function encryptVault(
   let kek: Uint8Array | null = null;
 
   try {
-    const encapsulated = ml_kem768_x25519.encapsulate(pk);
+    const encapsulated = suiteSpec.impl.encapsulate(pk);
     const kemCipherText = encapsulated.cipherText;
     sharedSecret = encapsulated.sharedSecret;
 
     kek = hkdf(sha256, sharedSecret, hkdfSalt, KEK_INFO_BYTES, KEK_BYTE_LENGTH);
 
-    const kid = computeKeyId(pk);
     const header = serializePqv1Header({
       magic: PQV1_MAGIC,
-      algId: ALG_ID_XWING_HKDF_AES256GCM,
+      algId: suiteSpec.algId,
       kid,
       hkdfSalt,
       wrapIv,
@@ -307,16 +412,15 @@ export async function encryptVault(
       bytes,
       serialized,
       kid,
-      kidHex: formatKeyId(kid),
+      kidHex,
+      suite: suiteSpec.id,
+      algId: suiteSpec.algId,
     };
   } finally {
     zeroize(dek, kek, sharedSecret);
   }
 }
 
-/**
- * Decodes a binary `Uint8Array` or `pqv1$<base64url>` string into raw envelope bytes.
- */
 export function decodeVaultEnvelopeBytes(envelope: Uint8Array | string): Uint8Array {
   if (typeof envelope === 'string') {
     if (!envelope.startsWith(PQV1_STRING_PREFIX)) {
@@ -330,72 +434,113 @@ export function decodeVaultEnvelopeBytes(envelope: Uint8Array | string): Uint8Ar
   throw new PqcWireFormatError('Envelope must be a Uint8Array or pqv1$-prefixed string');
 }
 
-/**
- * Inspects the unencrypted 53-byte PQV1 metadata header (e.g. to read `kidHex` for key routing)
- * without performing decapsulation.
- */
-export function inspectVaultEnvelope(envelope: Uint8Array | string): ParsedPqv1Header {
-  const bytes = decodeVaultEnvelopeBytes(envelope);
-  if (bytes.length < PQV1_MIN_ENVELOPE_BYTE_LENGTH) {
-    throw new PqcWireFormatError(
-      `PQV1 envelope truncated: expected at least ${PQV1_MIN_ENVELOPE_BYTE_LENGTH} bytes, got ${bytes.length}`
-    );
-  }
-  return parsePqv1Header(bytes, PQV1_MAGIC, ALG_ID_XWING_HKDF_AES256GCM);
+export interface InspectedVaultEnvelope extends ParsedPqv1Header {
+  suite: KemSuiteId;
+  nistLevel: NistSecurityLevel;
 }
 
 /**
- * Flow 1: Implicit-Rejection-Safe Hybrid Envelope Decryption (`PQV1`).
+ * Inspects the unencrypted 53-byte PQV1 metadata header (`algId`, `suite`, `nistLevel`, `kidHex`)
+ * without performing decapsulation.
+ */
+export function inspectVaultEnvelope(envelope: Uint8Array | string): InspectedVaultEnvelope {
+  const bytes = decodeVaultEnvelopeBytes(envelope);
+  const header = parsePqv1Header(bytes, PQV1_MAGIC, null);
+  const suiteSpec = getHybridKemSuiteByAlgId(header.algId, false);
+  const minBytes =
+    PQV1_HEADER_BYTE_LENGTH +
+    suiteSpec.cipherTextBytes +
+    WRAPPED_DEK_BYTE_LENGTH +
+    AES_GCM_TAG_BYTE_LENGTH;
+
+  if (bytes.length < minBytes) {
+    throw new PqcWireFormatError(
+      `PQV1 (${suiteSpec.id}) envelope truncated: expected at least ${minBytes} bytes, got ${bytes.length}`
+    );
+  }
+
+  return {
+    ...header,
+    suite: suiteSpec.id,
+    nistLevel: suiteSpec.nistLevel,
+  };
+}
+
+/**
+ * Flow 1: Implicit-Rejection-Safe Multi-Level Hybrid Envelope Decryption (`PQV1`).
  *
- * Accepts either a single secret key (`Uint8Array`, Base64URL string, or `EncryptionKeyPair`)
- * or an array of keys (KeyRing) for zero-downtime key rotation via `kid`.
- *
- * Security Invariant:
- * Any tampering in `header`, `kid`, `hkdfSalt`, `wrapIv`, `payloadIv`, `kemCipherText`,
- * `wrappedDek`, `encryptedPayload`, or `aadContext` throws a uniform
- * `PqcAuthenticationError("Envelope authentication failed")`.
+ * Accepts a single secret key, `SecretKeyHandle`, KeyRing array, or async `KeyProvider`.
+ * Enforces `CryptoPolicy` (`minSecurityLevel`, `allowedKemSuites`, `revokedKeyIds`) BEFORE lattice math!
  */
 export async function decryptVault(
   envelope: Uint8Array | string,
-  recipientSecretKey: DecryptionKeyCandidate | readonly DecryptionKeyCandidate[],
+  recipientSecretKeyOrProvider:
+    | DecryptionKeyCandidate
+    | readonly DecryptionKeyCandidate[]
+    | KeyProvider,
   options: DecryptVaultOptions = {}
 ): Promise<Uint8Array> {
   let bytes: Uint8Array;
   let parsedHeader: ParsedPqv1Header;
+  let suiteSpec: HybridKemSuiteSpec;
 
   try {
     bytes = decodeVaultEnvelopeBytes(envelope);
-    if (bytes.length < PQV1_MIN_ENVELOPE_BYTE_LENGTH) {
+    parsedHeader = parsePqv1Header(bytes, PQV1_MAGIC, null);
+    suiteSpec = getHybridKemSuiteByAlgId(parsedHeader.algId, false);
+    const minLen =
+      PQV1_HEADER_BYTE_LENGTH +
+      suiteSpec.cipherTextBytes +
+      WRAPPED_DEK_BYTE_LENGTH +
+      AES_GCM_TAG_BYTE_LENGTH;
+    if (bytes.length < minLen) {
       throw new PqcAuthenticationError();
     }
-    parsedHeader = parsePqv1Header(bytes, PQV1_MAGIC, ALG_ID_XWING_HKDF_AES256GCM);
   } catch {
     throw new PqcAuthenticationError();
   }
 
-  // Validate secret key structure upfront (throws PqcKeyLengthError / PqcInvalidArgumentError on misuse,
-  // or PqcAuthenticationError if kid does not match any key in the ring).
-  const matchingSecretKey = resolveMatchingSecretKey(recipientSecretKey, parsedHeader.kid);
+  // Enforce downgrade-resistant CryptoPolicy & kid revocation BEFORE lattice decapsulation
+  enforceKemSuitePolicy(
+    {
+      suite: suiteSpec.id,
+      nistLevel: suiteSpec.nistLevel,
+      isHybrid: suiteSpec.isHybrid,
+      kidHex: parsedHeader.kidHex,
+    },
+    options.policy
+  );
 
   let offset = PQV1_HEADER_BYTE_LENGTH;
-  const kemCipherText = bytes.subarray(offset, offset + XWING_CIPHERTEXT_BYTE_LENGTH);
-  offset += XWING_CIPHERTEXT_BYTE_LENGTH;
+  const kemCipherText = bytes.subarray(offset, offset + suiteSpec.cipherTextBytes);
+  offset += suiteSpec.cipherTextBytes;
 
   const wrappedDek = bytes.subarray(offset, offset + WRAPPED_DEK_BYTE_LENGTH);
   offset += WRAPPED_DEK_BYTE_LENGTH;
 
   const encryptedPayload = bytes.subarray(offset);
 
+  let matchingSecretKey: Uint8Array | null = null;
   let sharedSecret: Uint8Array | null = null;
   let kek: Uint8Array | null = null;
   let dek: Uint8Array | null = null;
 
   try {
-    // Fujisaki-Okamoto implicit rejection: corrupted kemCipherText yields a deterministic
-    // pseudorandom sharedSecret rather than throwing, causing AES-GCM unwrap below to fail cleanly.
-    sharedSecret = ml_kem768_x25519.decapsulate(kemCipherText, matchingSecretKey);
-    kek = hkdf(sha256, sharedSecret, parsedHeader.hkdfSalt, KEK_INFO_BYTES, KEK_BYTE_LENGTH);
+    if (isKeyProvider(recipientSecretKeyOrProvider)) {
+      sharedSecret = await recipientSecretKeyOrProvider.decapsulateWithKid(
+        parsedHeader.kidHex,
+        kemCipherText
+      );
+    } else {
+      matchingSecretKey = resolveMatchingSecretKeyForSuite(
+        recipientSecretKeyOrProvider,
+        parsedHeader.kid,
+        suiteSpec
+      );
+      sharedSecret = suiteSpec.impl.decapsulate(kemCipherText, matchingSecretKey);
+    }
 
+    kek = hkdf(sha256, sharedSecret, parsedHeader.hkdfSalt, KEK_INFO_BYTES, KEK_BYTE_LENGTH);
     dek = await aes256GcmDecrypt(kek, parsedHeader.wrapIv, wrappedDek, parsedHeader.rawHeader);
 
     const effectiveAad = computeEffectiveAad(parsedHeader.rawHeader, options.aadContext);
@@ -407,22 +552,30 @@ export async function decryptVault(
     );
 
     return plaintext;
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof PqcPolicyViolationError ||
+      err instanceof PqcKeyLengthError ||
+      err instanceof PqcInvalidArgumentError ||
+      err instanceof PqcKeyDisposedError
+    ) {
+      throw err;
+    }
     throw new PqcAuthenticationError();
   } finally {
-    zeroize(dek, kek, sharedSecret);
+    zeroize(matchingSecretKey, dek, kek, sharedSecret);
   }
 }
 
-/**
- * Convenience wrapper around `decryptVault` that returns a verified UTF-8 string.
- */
 export async function decryptVaultToString(
   envelope: Uint8Array | string,
-  recipientSecretKey: DecryptionKeyCandidate | readonly DecryptionKeyCandidate[],
+  recipientSecretKeyOrProvider:
+    | DecryptionKeyCandidate
+    | readonly DecryptionKeyCandidate[]
+    | KeyProvider,
   options: DecryptVaultOptions = {}
 ): Promise<string> {
-  const plaintextBytes = await decryptVault(envelope, recipientSecretKey, options);
+  const plaintextBytes = await decryptVault(envelope, recipientSecretKeyOrProvider, options);
   try {
     return decodeUtf8(plaintextBytes);
   } catch {
@@ -431,6 +584,8 @@ export async function decryptVaultToString(
 }
 
 export const pqcVault = {
+  suites: HYBRID_KEM_SUITES,
+  getSuite: getHybridKemSuite,
   generateKeyPair: generateEncryptionKeyPair,
   keyPairFromSecretKey: encryptionKeyPairFromSecretKey,
   encrypt: encryptVault,

@@ -1,12 +1,45 @@
 /**
- * Canonical Wire Constants, Byte Lengths, and NIST FIPS Domain Separation Labels.
+ * Canonical Wire Constants, Multi-Level Suite Identifiers, Byte Lengths,
+ * and NIST FIPS Domain Separation Labels (v1.0 -> v1.3 Backward Compatible).
  *
- * Every constant in this module corresponds strictly to standardized parameters:
- * - FIPS 203: ML-KEM-768 + RFC 7748 X25519 (X-Wing Hybrid KEM)
- * - FIPS 204: ML-DSA-65 + RFC 8032 Ed25519 (Hybrid Digital Signatures)
- * - FIPS 205: SLH-DSA-SHA2-128s + RFC 8032 Ed25519 (Archival Stateless Hash Signatures)
+ * Standards:
+ * - FIPS 203: ML-KEM-512 (Level 1), ML-KEM-768 (Level 3), ML-KEM-1024 (Level 5)
+ * - FIPS 204: ML-DSA-44 (Level 2), ML-DSA-65 (Level 3), ML-DSA-87 (Level 5)
+ * - FIPS 205: All 12 SLH-DSA SHA2 & SHAKE parameter sets (Levels 1, 3, 5)
+ * - Classical Hybrids: RFC 7748 X25519, RFC 8032 Ed25519, FIPS 186-5 P-256 & P-384
  * - RFC 9106: Argon2id Memory-Hard Key Derivation
  */
+
+export type NistSecurityLevel = 1 | 2 | 3 | 5;
+
+export type KemSuiteId =
+  | 'x-wing'
+  | 'ml-kem-512-x25519'
+  | 'ml-kem-768-p256'
+  | 'ml-kem-1024-x25519'
+  | 'ml-kem-1024-p384';
+
+export type SignatureSuiteId =
+  | 'ed25519-ml-dsa-44'
+  | 'ed25519-ml-dsa-65'
+  | 'p256-ml-dsa-65'
+  | 'ed25519-ml-dsa-87';
+
+export type SlhDsaParamSetId =
+  | 'slh-dsa-sha2-128s'
+  | 'slh-dsa-sha2-128f'
+  | 'slh-dsa-sha2-192s'
+  | 'slh-dsa-sha2-192f'
+  | 'slh-dsa-sha2-256s'
+  | 'slh-dsa-sha2-256f'
+  | 'slh-dsa-shake-128s'
+  | 'slh-dsa-shake-128f'
+  | 'slh-dsa-shake-192s'
+  | 'slh-dsa-shake-192f'
+  | 'slh-dsa-shake-256s'
+  | 'slh-dsa-shake-256f';
+
+export type ArchivalSuiteId = `ed25519-${SlhDsaParamSetId}`;
 
 // ---------------------------------------------------------------------------
 // Wire Magic Headers & String Prefixes
@@ -25,27 +58,44 @@ export const PQS1_MAGIC_ASCII = 'PQS1';
 export const PQP1_MAGIC = new Uint8Array([0x50, 0x51, 0x50, 0x31]);
 export const PQP1_STRING_PREFIX = 'pqpw1$';
 
-/** Token version prefix for Flow 2 quantum-safe session/auth tokens */
+/** Public key string prefix for safe metadata/CLI display */
+export const PQPK1_PUBLIC_KEY_PREFIX = 'pqpk1$';
+
+/** Token version prefixes */
 export const PQT1_TOKEN_PREFIX = 'pqt1';
 
 /** Default license key prefix */
 export const DEFAULT_LICENSE_PREFIX = 'PQLIC';
 
 // ---------------------------------------------------------------------------
-// Wire Algorithm Identifiers
+// Wire Algorithm Identifiers (PQV1, PQS1, PQP1 & Hybrid Signatures)
 // ---------------------------------------------------------------------------
 
-/** 0x01 = X-Wing (ML-KEM-768 + X25519) + HKDF-SHA256 + AES-256-GCM */
+/** PQV1 0x01 = X-Wing (ML-KEM-768 + X25519) + HKDF-SHA256 + AES-256-GCM (v1.0.0 Default) */
 export const ALG_ID_XWING_HKDF_AES256GCM = 0x01;
+/** PQV1 0x02 = ML-KEM-512 + X25519 + HKDF-SHA256 + AES-256-GCM (Level 1 IoT/Mobile) */
+export const ALG_ID_MLKEM512_X25519_AES256GCM = 0x02;
+/** PQV1 0x03 = ML-KEM-768 + P-256 + HKDF-SHA256 + AES-256-GCM (Level 3 Enterprise NIST) */
+export const ALG_ID_MLKEM768_P256_AES256GCM = 0x03;
+/** PQV1 0x04 = ML-KEM-1024 + X25519 + HKDF-SHA256 + AES-256-GCM (Level 5 Long-Horizon) */
+export const ALG_ID_MLKEM1024_X25519_AES256GCM = 0x04;
+/** PQV1 0x05 = ML-KEM-1024 + P-384 + HKDF-SHA256 + AES-256-GCM (Level 5 CNSA 2.0 Alignment) */
+export const ALG_ID_MLKEM1024_P384_AES256GCM = 0x05;
 
-/** 0x02 = X-Wing (ML-KEM-768 + X25519) + HKDF-SHA256 + Chunked AES-256-GCM Stream */
+/** PQS1 0x02 = v1.0.0 Default X-Wing Chunked Stream AEAD */
 export const ALG_ID_XWING_STREAM_AES256GCM = 0x02;
 
-/** 0x03 = Argon2id + HKDF-SHA512 + AES-256-GCM Local Passphrase Vault */
+/** PQP1 0x03 = Argon2id + HKDF-SHA512 + AES-256-GCM Local Passphrase Vault */
 export const ALG_ID_ARGON2ID_AES256GCM = 0x03;
 
+/** Hybrid Signature Wire Suite IDs */
+export const SIG_ALG_ID_ED25519_MLDSA44 = 0x01;
+export const SIG_ALG_ID_ED25519_MLDSA65 = 0x02;
+export const SIG_ALG_ID_P256_MLDSA65 = 0x03;
+export const SIG_ALG_ID_ED25519_MLDSA87 = 0x04;
+
 // ---------------------------------------------------------------------------
-// Symmetric & Envelope Header Byte Lengths (Flow 1)
+// Symmetric & Envelope Header Byte Lengths
 // ---------------------------------------------------------------------------
 
 export const KID_BYTE_LENGTH = 8;
@@ -66,20 +116,42 @@ export const PQV1_HEADER_BYTE_LENGTH =
   4 + 1 + KID_BYTE_LENGTH + HKDF_SALT_BYTE_LENGTH + AES_GCM_IV_BYTE_LENGTH + AES_GCM_IV_BYTE_LENGTH; // 53
 
 // ---------------------------------------------------------------------------
-// X-Wing Hybrid KEM (ML-KEM-768 + X25519) Byte Lengths (FIPS 203 + RFC 7748)
+// FIPS 203 ML-KEM & Hybrid KEM Byte Lengths
 // ---------------------------------------------------------------------------
 
+/** FIPS 203 Prime Modulus q = 3329 */
+export const ML_KEM_PRIME_Q = 3329;
+
+export const ML_KEM512_PUBLIC_KEY_BYTE_LENGTH = 800;
+export const ML_KEM512_SECRET_KEY_BYTE_LENGTH = 1632;
+export const ML_KEM512_CIPHERTEXT_BYTE_LENGTH = 768;
+
 export const ML_KEM768_PUBLIC_KEY_BYTE_LENGTH = 1184;
+export const ML_KEM768_SECRET_KEY_BYTE_LENGTH = 2400;
 export const ML_KEM768_CIPHERTEXT_BYTE_LENGTH = 1088;
+
+export const ML_KEM1024_PUBLIC_KEY_BYTE_LENGTH = 1568;
+export const ML_KEM1024_SECRET_KEY_BYTE_LENGTH = 3168;
+export const ML_KEM1024_CIPHERTEXT_BYTE_LENGTH = 1568;
+
 export const X25519_PUBLIC_KEY_BYTE_LENGTH = 32;
 export const X25519_SECRET_KEY_BYTE_LENGTH = 32;
+
+export const P256_UNCOMPRESSED_PUBLIC_KEY_BYTE_LENGTH = 65;
+export const P256_COMPRESSED_PUBLIC_KEY_BYTE_LENGTH = 33;
+export const P256_SECRET_KEY_BYTE_LENGTH = 32;
+export const P256_SIGNATURE_BYTE_LENGTH = 64;
+
+export const P384_UNCOMPRESSED_PUBLIC_KEY_BYTE_LENGTH = 97;
+export const P384_SECRET_KEY_BYTE_LENGTH = 48;
 
 /** 1,184B ML-KEM-768 encapsulation key + 32B X25519 public key = 1,216 bytes */
 export const XWING_PUBLIC_KEY_BYTE_LENGTH =
   ML_KEM768_PUBLIC_KEY_BYTE_LENGTH + X25519_PUBLIC_KEY_BYTE_LENGTH; // 1216
 
-/** 32-byte expandable X-Wing secret seed */
+/** 32-byte expandable hybrid KEM root seed */
 export const XWING_SECRET_KEY_BYTE_LENGTH = 32;
+export const HYBRID_KEM_SEED_BYTE_LENGTH = 32;
 
 /** 1,088B ML-KEM-768 ciphertext + 32B X25519 ephemeral public key = 1,120 bytes */
 export const XWING_CIPHERTEXT_BYTE_LENGTH =
@@ -87,65 +159,70 @@ export const XWING_CIPHERTEXT_BYTE_LENGTH =
 
 export const XWING_SHARED_SECRET_BYTE_LENGTH = 32;
 
-/** Minimum valid PQV1 binary envelope length (empty 0-byte payload -> 16B GCM tag) */
+/** Minimum valid X-Wing PQV1 binary envelope length (empty 0-byte payload -> 16B GCM tag) */
 export const PQV1_MIN_ENVELOPE_BYTE_LENGTH =
   PQV1_HEADER_BYTE_LENGTH +
   XWING_CIPHERTEXT_BYTE_LENGTH +
   WRAPPED_DEK_BYTE_LENGTH +
-  AES_GCM_TAG_BYTE_LENGTH; // 53 + 1120 + 48 + 16 = 1237
+  AES_GCM_TAG_BYTE_LENGTH; // 1237
 
 // ---------------------------------------------------------------------------
-// Hybrid Digital Signatures: Ed25519 + ML-DSA-65 (FIPS 204 + RFC 8032)
+// FIPS 204 ML-DSA & Hybrid Digital Signature Byte Lengths
 // ---------------------------------------------------------------------------
 
 export const ED25519_PUBLIC_KEY_BYTE_LENGTH = 32;
 export const ED25519_SECRET_KEY_BYTE_LENGTH = 32;
 export const ED25519_SIGNATURE_BYTE_LENGTH = 64;
 
+export const ML_DSA44_PUBLIC_KEY_BYTE_LENGTH = 1312;
+export const ML_DSA44_SECRET_KEY_BYTE_LENGTH = 2560;
+export const ML_DSA44_SIGNATURE_BYTE_LENGTH = 2420;
+
 export const ML_DSA65_SEED_BYTE_LENGTH = 32;
 export const ML_DSA65_PUBLIC_KEY_BYTE_LENGTH = 1952;
 export const ML_DSA65_SECRET_KEY_BYTE_LENGTH = 4032;
 export const ML_DSA65_SIGNATURE_BYTE_LENGTH = 3309;
 
-/** Combined Hybrid Public Key: Ed25519 (32B) || ML-DSA-65 (1,952B) = 1,984 bytes */
+export const ML_DSA87_PUBLIC_KEY_BYTE_LENGTH = 2592;
+export const ML_DSA87_SECRET_KEY_BYTE_LENGTH = 4896;
+export const ML_DSA87_SIGNATURE_BYTE_LENGTH = 4627;
+
+/** Default Level 3 Combined Hybrid Public Key: Ed25519 (32B) || ML-DSA-65 (1,952B) = 1,984 bytes */
 export const HYBRID_SIGN_PUBLIC_KEY_BYTE_LENGTH =
   ED25519_PUBLIC_KEY_BYTE_LENGTH + ML_DSA65_PUBLIC_KEY_BYTE_LENGTH; // 1984
 
-/** Combined Hybrid Secret Key: Ed25519 (32B) || ML-DSA-65 (4,032B) = 4,064 bytes */
+/** Default Level 3 Combined Hybrid Secret Key: Ed25519 (32B) || ML-DSA-65 (4,032B) = 4,064 bytes */
 export const HYBRID_SIGN_SECRET_KEY_BYTE_LENGTH =
   ED25519_SECRET_KEY_BYTE_LENGTH + ML_DSA65_SECRET_KEY_BYTE_LENGTH; // 4064
 
-/** Compact Dual Seed: Ed25519 seed (32B) || ML-DSA-65 seed (32B) = 64 bytes */
+/** Compact Dual Seed: Classical seed (32B) || ML-DSA seed (32B) = 64 bytes */
 export const HYBRID_SIGN_SEED_BYTE_LENGTH =
   ED25519_SECRET_KEY_BYTE_LENGTH + ML_DSA65_SEED_BYTE_LENGTH; // 64
 
-/** Combined Dual Signature: Ed25519 (64B) || ML-DSA-65 (3,309B) = 3,373 bytes */
+/** Default Level 3 Combined Dual Signature: Ed25519 (64B) || ML-DSA-65 (3,309B) = 3,373 bytes */
 export const HYBRID_SIGNATURE_BYTE_LENGTH =
   ED25519_SIGNATURE_BYTE_LENGTH + ML_DSA65_SIGNATURE_BYTE_LENGTH; // 3373
 
 // ---------------------------------------------------------------------------
-// Archival Dual Signatures: Ed25519 + SLH-DSA-SHA2-128s (FIPS 205 + RFC 8032)
+// FIPS 205 Archival Dual Signatures Default (Ed25519 + SLH-DSA-SHA2-128s)
 // ---------------------------------------------------------------------------
 
 export const SLH_DSA_128S_PUBLIC_KEY_BYTE_LENGTH = 32;
 export const SLH_DSA_128S_SECRET_KEY_BYTE_LENGTH = 64;
-export const SLH_DSA_128S_SEED_BYTE_LENGTH = 48; // 3 * n (n = 16 for 128s)
+export const SLH_DSA_128S_SEED_BYTE_LENGTH = 48;
 export const SLH_DSA_128S_SIGNATURE_BYTE_LENGTH = 7856;
 
-/** Combined Archival Public Key: Ed25519 (32B) || SLH-DSA-SHA2-128s (32B) = 64 bytes */
 export const ARCHIVAL_PUBLIC_KEY_BYTE_LENGTH =
   ED25519_PUBLIC_KEY_BYTE_LENGTH + SLH_DSA_128S_PUBLIC_KEY_BYTE_LENGTH; // 64
 
-/** Combined Archival Secret Key: Ed25519 (32B) || SLH-DSA-SHA2-128s (64B) = 96 bytes */
 export const ARCHIVAL_SECRET_KEY_BYTE_LENGTH =
   ED25519_SECRET_KEY_BYTE_LENGTH + SLH_DSA_128S_SECRET_KEY_BYTE_LENGTH; // 96
 
-/** Combined Archival Signature: Ed25519 (64B) || SLH-DSA-SHA2-128s (7,856B) = 7,920 bytes */
 export const ARCHIVAL_SIGNATURE_BYTE_LENGTH =
   ED25519_SIGNATURE_BYTE_LENGTH + SLH_DSA_128S_SIGNATURE_BYTE_LENGTH; // 7920
 
 // ---------------------------------------------------------------------------
-// Passphrase Vault (Flow 4 — Argon2id + HKDF-SHA512) & Streaming
+// Passphrase Vault (Flow 4) & Streaming
 // ---------------------------------------------------------------------------
 
 export const ARGON2_SALT_BYTE_LENGTH = 16;

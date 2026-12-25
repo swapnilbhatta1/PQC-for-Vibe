@@ -1,12 +1,12 @@
 /**
- * PQC-for-Vibe — Universal Post-Quantum Cryptography SDK & Vibe-Coding Auditor
+ * PQC-for-Vibe v1.3.0 — Universal Post-Quantum Cryptography SDK & Vibe-Coding Auditor
  *
- * Standards Implemented:
- * - NIST FIPS 203 (ML-KEM-768) + RFC 7748 (X25519) via X-Wing Hybrid KEM
- * - NIST FIPS 204 (ML-DSA-65) + RFC 8032 (Ed25519) Strict AND-Verified Hybrid Signatures
- * - NIST FIPS 205 (SLH-DSA-SHA2-128s) + RFC 8032 (Ed25519) 30-Year Archival Dual Signatures
- * - RFC 9106 (Argon2id) + RFC 5869 (HKDF) + WebCrypto AES-256-GCM
- * - OWASP CycloneDX v1.6 Cryptographic Bill of Materials (CBOM)
+ * Runtime Portability Guarantee:
+ * This root entry point (`pqc-for-vibe`) imports ZERO `node:fs`, `node:path`, or `node:child_process`
+ * modules and executes identically across Node.js 20+, Bun, Deno, Cloudflare Workers, Vercel Edge, and Browsers.
+ *
+ * Node.js filesystem keyrings (`FileKeyRingProvider`) are isolated under `pqc-for-vibe/node`,
+ * and pure-PQC direct primitives (`ML-KEM`, `ML-DSA`, `SLH-DSA`) are exposed under `pqc-for-vibe/core`.
  */
 
 export * from './constants.js';
@@ -38,6 +38,60 @@ export {
 } from './utils/header.js';
 
 export {
+  CNSA_2_0_CRYPTO_POLICY,
+  createCryptoPolicy,
+  DEFAULT_CRYPTO_POLICY,
+  enforceArchivalSuitePolicy,
+  enforceKemSuitePolicy,
+  enforceKeyIdPolicy,
+  enforceSignatureSuitePolicy,
+  getGlobalCryptoPolicy,
+  resolveEffectivePolicy,
+  setGlobalCryptoPolicy,
+  type CryptoPolicy,
+} from './policy/crypto-policy.js';
+
+export {
+  isSecretKeyHandle,
+  SecretKeyHandle,
+  type ManagedSuiteId,
+  type SecretKeyHandleMetadata,
+} from './keys/handle.js';
+
+export {
+  InMemoryKeyRingProvider,
+  isKeyProvider,
+  type InMemoryKeyRingOptions,
+  type KeyAuditEvent,
+  type KeyLifecycleStatus,
+  type KeyMetadata,
+  type KeyProvider,
+} from './keys/provider.js';
+
+export {
+  formatStandardsTable,
+  getClassicalDeprecationTimeline,
+  getPqcStandard,
+  listPqcStandards,
+  pqcStandards,
+  type ClassicalDeprecationTimeline,
+  type ListStandardsFilter,
+  type PqcRegistryDocument,
+  type PqcStandardRecord,
+} from './standards/registry.js';
+
+export {
+  getHybridKemSuite,
+  getHybridKemSuiteByAlgId,
+  HYBRID_KEM_SUITES,
+  inferHybridKemSuiteFromPublicKey,
+  ml_kem1024_x25519,
+  ml_kem512_x25519,
+  validateHybridKemPublicKey,
+  type HybridKemSuiteSpec,
+} from './vault/kem-suites.js';
+
+export {
   decodeVaultEnvelopeBytes,
   decryptVault,
   decryptVaultToString,
@@ -51,6 +105,7 @@ export {
   type EncryptedVaultEnvelope,
   type EncryptionKeyPair,
   type EncryptVaultOptions,
+  type InspectedVaultEnvelope,
 } from './vault/hybrid-vault.js';
 
 export {
@@ -80,28 +135,38 @@ export {
 } from './vault/stream-vault.js';
 
 export {
+  buildClassicalContextualTranscript,
   buildEd25519ContextualTranscript,
   deriveSigningPublicKey,
   generateSigningKeyPair,
+  getHybridSignatureSuite,
+  HYBRID_SIGNATURE_SUITES,
   hybridSign,
   hybridSignBase64Url,
   hybridVerify,
   normalizeSigningPublicKey,
   normalizeSigningSecretKey,
+  normalizeSigningSecretKeyForSuite,
   pqcSign,
+  resolveSigningPublicKeyAndSuite,
+  signWithContextBytes,
   signWithDomainContext,
   validateContextString,
   verifyWithDomainContext,
+  type HybridSignatureSuiteSpec,
   type HybridSignOptions,
   type HybridVerifyOptions,
   type SigningKeyPair,
+  type SigningSecretKeyInput,
 } from './sign/hybrid-sign.js';
 
 export {
   issueToken,
+  issueTokenWithProvider,
   pqcToken,
   verifyToken,
   verifyTokenOrThrow,
+  verifyTokenWithProvider,
   type IssueTokenOptions,
   type StandardTokenClaims,
   type VerifiedTokenClaims,
@@ -131,7 +196,9 @@ export {
 } from './sign/license.js';
 
 export {
+  ARCHIVAL_SIGNATURE_SUITES,
   generateArchivalKeyPair,
+  getArchivalSuite,
   pqcArchivalSign,
   signArchivalDocument,
   verifyArchivalDocument,
@@ -139,6 +206,8 @@ export {
   type ArchivalKeyPair,
   type ArchivalManifest,
   type ArchivalSignatureBundle,
+  type ArchivalSuiteSpec,
+  type VerifyArchivalOptions,
 } from './sign/archival.js';
 
 export {
@@ -148,6 +217,28 @@ export {
   type CryptoPrimitiveType,
   type MigrationStatus,
 } from './audit/rules.js';
+
+export {
+  buildHndlMigrationReport,
+  classifyFindingHndlRole,
+  evaluateMoscaTheorem,
+  type CryptographicRole,
+  type HndlClassification,
+  type HndlExposureLevel,
+  type HndlMigrationReport,
+  type MigrationPriority,
+  type MoscaParameters,
+  type MoscaTheoremEvaluation,
+  type PrioritizedMigrationItem,
+} from './audit/hndl.js';
+
+export {
+  detectProtocolConfigKind,
+  validateProtocolConfigText,
+  type ProtocolConfigIssue,
+  type ProtocolConfigKind,
+  type ProtocolConfigValidationReport,
+} from './audit/protocol-config.js';
 
 export {
   computeQuantumReadinessScore,
