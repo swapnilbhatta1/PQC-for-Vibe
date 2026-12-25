@@ -1,0 +1,92 @@
+{
+  "name": "pqc-for-vibe",
+  "version": "1.0.0",
+  "description": "Open-Source Post-Quantum Security Skill, Hybrid FIPS 203/204/205 SDK, CBOM Auditor & MCP Server for Vibe Coding",
+  "keywords": [
+    "post-quantum",
+    "pqc",
+    "cryptography",
+    "ml-kem",
+    "ml-dsa",
+    "slh-dsa",
+    "x-wing",
+    "hybrid-cryptography",
+    "fips-203",
+    "fips-204",
+    "fips-205",
+    "cbom",
+    "cyclonedx",
+    "mcp",
+    "ai-skill",
+    "vibe-coding",
+    "security"
+  ],
+  "homepage": "https://github.com/swapnilbhatta1/PQC-for-Vibe#readme",
+  "bugs": {
+    "url": "https://github.com/swapnilbhatta1/PQC-for-Vibe/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swapnilbhatta1/PQC-for-Vibe.git"
+  },
+  "license": "MIT",
+  "author": "Swapnil Bhatta (https://github.com/swapnilbhatta1)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": {
+        "import": "./dist/index.d.ts",
+        "require": "./dist/index.d.cts"
+      },
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "pqc-for-vibe": "./dist/cli.js",
+    "pqc-audit": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "SKILL.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".cursor",
+    "references",
+    "SECURITY.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "build": "node ./node_modules/tsup/dist/cli-default.js src/index.ts --format esm,cjs --dts --clean --sourcemap --treeshake && node ./node_modules/tsup/dist/cli-default.js --entry.cli src/cli/index.ts --format esm --sourcemap",
+    "test": "node ./node_modules/vitest/vitest.mjs run",
+    "test:watch": "node ./node_modules/vitest/vitest.mjs",
+    "bench": "node ./node_modules/vitest/vitest.mjs bench",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "lint": "node ./node_modules/typescript/bin/tsc --noEmit --pretty",
+    "audit:self": "node ./dist/cli.js audit ./src --strict",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
+    "@noble/post-quantum": "0.8.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "9.0.0",
+    "tsx": "4.23.16",
+    "typescript": "^5.8.3",
+    "vitest": "4.1.12"
+  }
+}
