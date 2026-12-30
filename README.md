@@ -1,217 +1,148 @@
-# PQC-for-Vibe (v1.3)
+# PQC-for-Vibe
 
-**Open-Source Post-Quantum Security Skill, Multi-Level Hybrid FIPS 203/204/205 SDK, AST/HNDL CBOM Auditor & Zero-Leak MCP Server for Vibe Coding**
+A coding-agent skill, TypeScript SDK and local MCP server for hybrid post-quantum encryption, signatures and migration planning. MIT licensed. **[Release v2.0.0](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/tag/v2.0.0)** · [Upgrade from v1](#key-lifecycle-and-v1-migration) · [Test vectors](tests/lab/vectors/README.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-1.3.0-brightgreen.svg)](./package.json)
-[![NIST Standards](https://img.shields.io/badge/NIST-FIPS%20203%20%7C%20204%20%7C%20205-success)](./references/algorithm-specs.md)
-[![Edge & Browser Portable](https://img.shields.io/badge/Runtime-Node%20%7C%20Bun%20%7C%20Deno%20%7C%20Edge%20%7C%20Browser-purple)](./src/index.ts)
-[![CycloneDX CBOM](https://img.shields.io/badge/CBOM-CycloneDX%20v1.6-orange)](./src/audit/cbom.ts)
+**Independent security review is pending.** Use test data first. The project has no NIST algorithm validation or FIPS 140-3 module certificate. Read [SECURITY.md](SECURITY.md) before evaluating a deployment.
 
-When developers build applications with AI coding agents (**Cursor, Claude Code, Windsurf, Gemini CLI, GitHub Copilot, Bolt, Lovable, and Antigravity**), LLMs default to legacy public-key cryptography (`RSA-2048`, `ECDSA`, `ECDH`, `RS256`/`ES256` JWTs, or pre-standard `crystals-kyber` drafts)—scheduled for deprecation by **2030** under **NIST IR 8547** and exposed to **Harvest-Now, Decrypt-Later (HNDL)** traffic and database capture.
+## Install the skill
 
-**`PQC-for-Vibe`** (`pqc-for-vibe`) unites two capabilities that rarely coexist:
+Use Node.js 20.19+ and npm. Run this in your application directory to install project instructions from the versioned npm package.
 
-1. **Reference-Grade Post-Quantum Cryptographic Rigor Underneath**: Finalized NIST FIPS 203 (`ML-KEM`), FIPS 204 (`ML-DSA`), and FIPS 205 (`SLH-DSA`) primitives across NIST Levels 1–5, standardized hybrid constructions (`X-Wing`, `ML-KEM + P-256/P-384`, `Ed25519/ECDSA-P256 + ML-DSA/SLH-DSA`), FIPS 203 §7.2 modulus checks, downgrade-resistant `CryptoPolicy`, ACVP KAT & Wycheproof testing (`npm run test:lab`), and honest threat-model disclosures.
-2. **Zero-Friction Vibe-Coding & AI Agent Guardrails on Top**: Zero-bloat TypeScript/ESM APIs portable across Node.js, Bun, Deno, Cloudflare Workers, Vercel Edge, and Browsers—paired with [SKILL.md](./SKILL.md), [.cursor/rules/pqc-security.mdc](./.cursor/rules/pqc-security.mdc), a **Zero-Private-Key-Leak MCP Server**, and an **AST + Mosca HNDL + TLS/OpenSSH Auditor (`pqc-audit`)**.
-
----
-
-## One-Command Installation Modes
-
-### 1. As an AI Agent Skill & IDE Ruleset
-
-```bash
-# Via Skills CLI directly from GitHub:
-npx skills add swapnilbhatta1/PQC-for-Vibe
-
-# Or auto-detect & install .cursor/rules/, .claude/skills/, CLAUDE.md, and GEMINI.md in any repo:
-npx pqc-for-vibe init
+```sh
+npx pqc-for-vibe@2.0.0 init
 ```
 
-### 2. As a Drop-In Hybrid PQC SDK (Node.js 20.19+, Bun, Deno, Cloudflare Workers, Vercel Edge, Browser)
+Review the generated files and start a new agent session. The command installs Codex and Claude skills under `.agents/skills/pqc-for-vibe` and `.claude/skills/pqc-for-vibe` with their references, a Cursor rule, and guidance in `CLAUDE.md` and `GEMINI.md`. It does not generate keys, add an SDK dependency or start an MCP server.
 
-```bash
-npm install pqc-for-vibe
+### Install the SDK and local CLI
 
-# Provisions 0600 .env.pqc + updates .gitignore without leaking private keys to terminal stdout:
-npx pqc-for-vibe keygen --type all
+```sh
+npm install --save-exact pqc-for-vibe@2.0.0
+npx --no-install pqc-for-vibe --version
 ```
 
-### 3. As an AST, HNDL & Protocol Readiness Auditor
+If the package is unavailable on npm, download [pqc-for-vibe-2.0.0.tgz](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/download/v2.0.0/pqc-for-vibe-2.0.0.tgz) from GitHub Releases, verify its SHA-256 against `SHA256SUMS`, then run the following from your app directory with the downloaded file.
 
-```bash
-npx pqc-for-vibe audit ./ --cbom cbom.json
-npx pqc-for-vibe audit --protocol ./nginx.conf
-npx pqc-for-vibe standards --query FIPS-203
+```sh
+npm install ./pqc-for-vibe-2.0.0.tgz
+npx --no-install pqc-for-vibe init
 ```
 
-### 4. As a Hardened Zero-Private-Key-Leak MCP Server
+To build the same version from source, check out `v2.0.0` and run `npm ci`, `npm test`, `npm run build` and `npm pack` in the repository. To install only the instructions from a reviewed checkout, use `npx skills add /path/to/PQC-for-Vibe -a codex`.
+
+**বাংলা** — স্কিল ইনস্টল করতে প্রজেক্টের ফোল্ডারে `npx pqc-for-vibe@2.0.0 init` চালান। কোডে SDK ব্যবহার করলে প্যাকেজটিও dependency হিসেবে ইনস্টল করুন। পুরোনো প্রজেক্টে key বদলানোর আগে সুরক্ষিত ব্যাকআপ ও পুনরুদ্ধারের পরীক্ষা করুন। এজেন্টকে private key বা `.env.pqc` ফাইল দেবেন না।
+
+## First run in a new project
+
+After installing the local CLI, generate test keys only in a new workspace.
+
+```sh
+npx --no-install pqc-for-vibe keygen --type all
+```
+
+This creates **plaintext** `.env.pqc` and updates `.gitignore`. A repeated setup for an existing key fails. A multi-family setup writes only after all requested families pass validation. Use an access-controlled directory. On Windows verify the directory ACL. Git ignore rules cannot protect a tracked file, editor context, a backup or a log.
+
+```js
+import { pqcToken, pqcVault } from 'pqc-for-vibe';
+import { FileKeyRingProvider } from 'pqc-for-vibe/node';
+
+const keys = await FileKeyRingProvider.fromEnvFile('.env.pqc');
+try {
+  const options = {
+    aadContext: 'tenant:demo|users:42|column:email',
+    policy: { minSecurityLevel: 3, requireHybrid: true },
+  };
+  const sealed = await pqcVault.encrypt('demo@example.test', keys, options);
+  const email = await pqcVault.decryptString(sealed.serialized, keys, options);
+  const token = await pqcToken.issueWithProvider({ role: 'reader' }, keys, {
+    expiresIn: '15m', issuer: 'demo', audience: 'app',
+  });
+  const verified = await pqcToken.verifyWithProvider(token, keys, {
+    issuer: 'demo', audience: 'app', policy: options.policy,
+  });
+  if (!verified || email !== 'demo@example.test') throw Error('Verification failed');
+} finally {
+  keys.disposeAll();
+}
+```
+
+Use an authenticated tenant and record identifier to reconstruct AAD. Treat tokens as readable signed data. PQT1 is a project-specific token format. Keep JWT/OIDC implementations where required by a protocol.
+
+## Webhook delivery
+
+```js
+import { pqcSign, pqcWebhook } from 'pqc-for-vibe';
+
+const sender = pqcSign.generateKeyPair();
+const body = new TextEncoder().encode('{"eventId":"demo-42"}');
+const { headers } = pqcWebhook.signPayload(body, sender.secretKeyHandle);
+const first = pqcWebhook.verifyPayload(body, headers, sender.publicKey);
+const duplicate = pqcWebhook.verifyPayload(body, headers, sender.publicKey);
+if (!first || duplicate) throw Error('Unexpected replay result');
+sender.secretKeyHandle.zeroize();
+```
+
+The synchronous verifier tracks verified nonces within a single loaded module instance. The default timestamp window is ±300 seconds. The cache holds up to 50,000 entries and rejects new deliveries at capacity. A restart clears it. Use one consistent tolerance and clock for each endpoint. For multiple processes, serverless or persistent replay protection, route **every** delivery through `verifyWithStore` using a shared atomic store. For example, with a connected node-redis client and a pinned gateway public key, use
+
+```js
+const accepted = await pqcWebhook.verifyWithStore(rawBytes, headers, trustedPublicKey,
+  async (id, ttl) => (await redis.set('pqc:delivery:' + id, '1', { NX: true, EX: ttl })) === 'OK'
+);
+```
+
+Reject duplicates and fail closed on store errors. Make business operations idempotent by verified event ID. A CLI invocation is a separate process.
+
+## Key lifecycle and v1 migration
+
+- Use `secretKeyHandle` or the keypair object. A 64-byte signing seed and a 4,064-byte expanded secret are ambiguous. v2 requires the original `suite` for untagged bytes or Base64URL values, including Ed25519/ML-DSA-65. For example, `pqcSign.sign(data, rawKey, { suite: 'p256-ml-dsa-65' })`. Never guess from a secret's length. Frozen v1 wire fixtures remain tested.
+- New key files store suite and key ID. Legacy active pairs are checked against their public keys. A legacy previous vault seed with no metadata is interpreted as X-Wing. Recover other historical suites using trusted deployment records before migrating. Missing old keys cannot be reconstructed by this update.
+- Back up and verify restoration before explicit `keygen --type vault --rotate` or `keygen --type sign --rotate`. Reload providers after rotation. Retained vault seeds decrypt historical records. Only the signing public keys are retained for prior signatures. Rotation does not revoke a compromised key. Use a revocation policy and a separate retention plan.
+- Use `keygen --out new.json --json` only for a new private export. It contains secrets. Printing secrets through the CLI is disabled. A stale `.lock` after a crash requires manual review before removal.
+- Policy is opt-in. A supplied policy defaults to minimum level 3. Call options can tighten a global policy. `CNSA_2_0_CRYPTO_POLICY` is a restrictive example preset and does not establish regulatory compliance.
+- Distribute licenses and warranties as `certificatePem` files. The legacy `qrPayload` URI alias exceeds a single standard QR symbol in byte mode. For an online QR, encode a short application-controlled reference and verify the retrieved certificate.
+
+## Audit and local MCP
+
+```sh
+npx --no-install pqc-for-vibe audit ./src --strict --cbom cbom.json
+npx --no-install pqc-for-vibe audit --protocol ./nginx.conf --strict
+npx --no-install pqc-for-vibe standards --query NIST-IR-8547
+```
+
+Choose a fresh JSON path for each report. The scanner uses the TypeScript AST for JS/TS when available. Python, Go, Rust, Java, Kotlin, PHP, Dart, C# and Swift use structural patterns with differing coverage. A score describes matched rules only. Unsupported files, suppressed findings and dynamic code can hide uses. No recognized evidence gives N/A. The skipped counts include line directives. The Python recipe marks the X25519 operation inside the X-Wing construction explicitly so it is not reported as standalone ECDH. Strict mode fails for no scanned files, unreadable or oversized inputs, flagged code or failed protocol checks. `--fail-under` also fails for an unavailable score. The HNDL model uses configurable assumptions, not a forecast. CBOM exports are tested against the [CycloneDX 1.6 schema](https://github.com/CycloneDX/specification/tree/1.6/schema).
+
+For an MCP client, replace both absolute paths below with trusted local paths. Restrict access to the project folder. Review all write requests.
 
 ```json
 {
   "mcpServers": {
     "pqc-for-vibe": {
-      "command": "npx",
-      "args": ["-y", "pqc-for-vibe", "mcp"]
+      "command": "node",
+      "args": ["/path/to/app/node_modules/pqc-for-vibe/dist/cli.js", "mcp"],
+      "env": { "PQC_WORKSPACE_ROOT": "/path/to/app" }
     }
   }
 }
 ```
 
-Exposes the **4 core Vibe-Coding MCP workflows** (`keygen`, `audit_codebase`, `test_sign`, `lookup_recipe`) plus **3 enterprise v1.3 hardening tools** (`rotate_key`, `lookup_pqc_standard`, `validate_protocol_config`)—saving generated secret keys directly to `0600` `.env.pqc` without leaking private keys into LLM context windows.
+The default root is the server working directory. Tools include `keygen`, `rotate_key`, `audit_codebase`, `lookup_recipe`, `lookup_pqc_standard`, `validate_protocol_config` and `test_sign`. Audit snippets are redacted. Paths and algorithm names still appear in reports.
 
----
+## What is implemented
 
-## Honest Feature & Algorithm Status Matrix (v1.3)
+| Entry point | Scope |
+|---|---|
+| `pqc-for-vibe` | Vault, stream, passphrase vault, signatures, tokens, webhooks, licenses, archival signatures, policy, registry, portable scan helpers |
+| `pqc-for-vibe/node` | Node filesystem providers, full directory scans and protocol file checks |
+| `pqc-for-vibe/core` | Direct ML-KEM, ML-DSA and SLH-DSA operations using Noble |
 
-| Capability / Algorithm Suite | Status in `pqc-for-vibe` | Entry Point / Location | Notes & Verification |
-| :--- | :---: | :--- | :--- |
-| **Hybrid KEM Vaults (`PQV1` `0x01..0x05`)**: `x-wing` (L3 default), `ml-kem-512-x25519` (L1), `ml-kem-768-p256` (L3), `ml-kem-1024-x25519` (L5), `ml-kem-1024-p384` (L5) | **Implemented & KAT-Verified** | `pqc-for-vibe` (`pqcVault`, `pqcStream`) | FIPS 203 §7.2 modulus checks, implicit-rejection oracle uniformity, 2-tier DEK/KEK `AES-256-GCM` |
-| **Hybrid Signatures (`sig:0x01..0x04`)**: `ed25519-ml-dsa-65` (L3 default), `ed25519-ml-dsa-44` (L2), `p256-ml-dsa-65` (L3), `ed25519-ml-dsa-87` (L5) | **Implemented & KAT-Verified** | `pqc-for-vibe` (`pqcSign`, `pqcToken`, `pqcWebhook`, `pqcLicense`) | Strict AND-Verification, mandatory FIPS 204 `context` domain separation across both halves |
-| **Archival Hash Dual Signatures (`arch:0x01..0x0C`)**: `Ed25519` + all 12 FIPS 205 `SLH-DSA` SHA2/SHAKE sets | **Implemented & KAT-Verified** | `pqc-for-vibe` (`pqcArchivalSign`) | Non-lattice hash-only post-quantum security over canonical SHA-512 manifests |
-| **Passphrase Vault (`PQP1`)**: `Argon2id` (64 MiB) + `HKDF-SHA512` + `AES-256-GCM` | **Implemented & Verified** | `pqc-for-vibe` (`pqcPassphraseVault`) | Deterministic X-Wing keypair + local symmetric master key |
-| **Downgrade-Resistant `CryptoPolicy`, `SecretKeyHandle` & `InMemoryKeyRingProvider`** | **Implemented & Verified** | `pqc-for-vibe` | Blocks suite downgrades & `revokedKeyIds`; auto-redacts keys in `console.log`/`JSON.stringify` |
-| **Zero-Leak `FileKeyRingProvider` (`0600` `.env.pqc` & Argon2id Keyrings)** | **Implemented & Verified** | `pqc-for-vibe/node` | Node-isolated so root `pqc-for-vibe` imports zero `node:fs` / `node:path` modules |
-| **AST + Structural Scanner, Mosca HNDL Planner, Nginx/OpenSSH Config Validator & CycloneDX v1.6 CBOM** | **Implemented & Verified** | `pqc-for-vibe` & `pqc-for-vibe/node` / CLI / MCP | Comment-immune, alias-aware TS/JS AST + Python, Go, Rust, Java, PHP & Dart discovery |
-| **Direct Pure-PQC Primitives**: `ML-KEM-{512,768,1024}`, `ML-DSA-{44,65,87}`, `SLH-DSA-*` | **Opt-In Pure PQC** | `pqc-for-vibe/core` | For pure-PQC CNSA 2.0 profiles & ACVP KAT testing (no classical hybrid layer) |
-| **AWS KMS, Google Cloud KMS, HashiCorp Vault Transit & PKCS#11 HSM KeyProviders** | **External Adapter Recipe** | [`references/kms-and-hsm-adapters.md`](./references/kms-and-hsm-adapters.md) | Copy-paste TypeScript `KeyProvider` adapters (0 KB cloud SDK bloat in `package.json`) |
-| **Python (`liboqs` + `cryptography`) Backend Interop** | **External Reference Recipe + Golden Vectors** | [`references/python-recipes.md`](./references/python-recipes.md) & [`golden-envelopes-v1.json`](./tests/lab/vectors/golden-envelopes-v1.json) | Wire-compatible FastAPI recipes + deterministic cross-language test vectors |
-| **FN-DSA (`Falcon-512` / `Falcon-1024`, Draft FIPS 206)** | **Intentionally Excluded** | Guarded by `PqcUnsupportedAlgorithmError` | Draft NIST standard + IEEE-754 floating-point Gaussian sampling side-channel hazards in JS |
+The [NIST standards](https://csrc.nist.gov/projects/post-quantum-cryptography/post-quantum-cryptography-standardization) cover the PQ primitives. X-Wing is the default hybrid KEM. The 768/P-256 and 1024/P-384 combinations also appear in the [CFRG draft](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-concrete-hybrid-kems-04). The 512/X25519 and 1024/X25519 combinations are project-specific experimental extensions. Dual signatures and application wire formats are project-specific. The archival API supplies signatures, with no trusted timestamp or guarantee of validity for a fixed number of years.
 
----
+[NIST IR 8547](https://doi.org/10.6028/NIST.IR.8547) describes deprecation after 2030 and disallowance after 2035 under NIST guidance, with earlier targets for some US federal systems. Prioritize long-lived confidentiality separately from short-lived signatures.
 
-## Hybrid Cryptographic Architecture
+## Verification and references
 
-```mermaid
-flowchart LR
-  A["Plaintext Data / File"] --> B["Random 32B DEK + 12B IV"]
-  B --> C["AES-256-GCM Encrypt (with AAD)"]
-  D["Recipient Hybrid PubKey (algId 0x01..0x05)"] --> E["FIPS 203 §7.2 Check + Hybrid KEM (ML-KEM + X25519/P-256/P-384)"]
-  E --> F["HKDF-SHA256 -> 32B KEK"]
-  B --> G["AES-256-GCM Wrap DEK"]
-  F --> G
-  C --> H["Versioned PQV1 Wire Envelope"]
-  G --> H
-```
+The v2.0.0 test run passed 646 tests on each of Node 20.19.0, 22.24.0 and 24.22.3. These include 588 selected [NIST ACVP-Server cases](https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/json-files). The cases check primitive outputs. They do not certify the SDK, hybrid protocols or application security.
 
----
+`npm run test:lab` runs 588 selected published ACVP cases offline alongside local regression, malformed-input and property tests. `npm run vectors:check` independently checks the upstream inputs and extraction. See [provenance and exact coverage](tests/lab/vectors/README.md). `npm run typecheck`, `npm test`, `npm run build` and `npm run audit:self` cover the local release checks. An esbuild browser build is a portability check. Test any actual deployment runtime separately.
 
-## SDK Quickstart
-
-### 1. Multi-Level Hybrid Envelope Encryption + `CryptoPolicy` & `SecretKeyHandle`
-
-```typescript
-import { CNSA_2_0_CRYPTO_POLICY, pqcVault } from 'pqc-for-vibe';
-
-// Default Level 3 X-Wing ('x-wing'), or opt into Level 1 ('ml-kem-512-x25519') / Level 5 ('ml-kem-1024-p384')
-const keys = pqcVault.generateKeyPair({ suite: 'ml-kem-1024-p384' });
-
-// `keys.secretKeyHandle` auto-redacts in console.log() / JSON.stringify()!
-console.log(keys.secretKeyHandle.toString()); // "[REDACTED PQC SECRET KEY kid=...]"
-
-const sealed = await pqcVault.encrypt('+8801711000000', keys.prefixedPublicKey, {
-  aadContext: 'table:users|col:phone|user_id:42',
-  policy: CNSA_2_0_CRYPTO_POLICY,
-});
-
-const phone = await pqcVault.decryptString(sealed.serialized, keys.secretKeyHandle, {
-  aadContext: 'table:users|col:phone|user_id:42',
-  policy: CNSA_2_0_CRYPTO_POLICY, // Rejects downgraded Level 1/3 envelopes & revokedKeyIds!
-});
-
-// Wipe key material from backing buffer when session/worker terminates
-keys.secretKeyHandle.zeroize();
-```
-
-### 2. Zero-Downtime Key Rotation via `InMemoryKeyRingProvider` or `FileKeyRingProvider`
-
-```typescript
-import { pqcToken, pqcVault } from 'pqc-for-vibe';
-import { FileKeyRingProvider } from 'pqc-for-vibe/node';
-
-// Loads active + rotated keys from 0600 .env.pqc (or Argon2id-encrypted keyring file)
-const keyRing = await FileKeyRingProvider.fromEnvFile('.env.pqc');
-
-const cipher = await pqcVault.encrypt('kyc-document-payload', keyRing, {
-  aadContext: 'bucket:kyc|doc:991',
-});
-const plain = await pqcVault.decryptString(cipher.serialized, keyRing, {
-  aadContext: 'bucket:kyc|doc:991',
-});
-
-const token = await pqcToken.issueWithProvider({ role: 'admin' }, keyRing, { expiresIn: '1h' });
-const claims = await pqcToken.verifyWithProvider(token, keyRing);
-```
-
-### 3. Stateless `PQT1` Tokens, Replay-Protected Webhooks, Offline `.pqlic` Licenses & 30-Year Archival Signatures
-
-```typescript
-import { pqcArchivalSign, pqcLicense, pqcSign, pqcToken, pqcWebhook } from 'pqc-for-vibe';
-
-const signKeys = pqcSign.generateKeyPair({ suite: 'ed25519-ml-dsa-65' });
-
-// 1. PQT1 Token (returns verified claims or literal `false` — never a truthy `{ valid: false }` object)
-const token = pqcToken.issue({ orgId: 'org_99' }, signKeys.secretKeyHandle, { expiresIn: '15m' });
-const verifiedClaims = pqcToken.verify(token, signKeys.publicKey);
-
-// 2. Replay-protected Webhook (300s freshness window + CSPRNG nonce cache)
-const signedHook = pqcWebhook.signPayload(rawJsonBody, signKeys.secretKeyHandle);
-const hookOk = pqcWebhook.verifyPayload(rawJsonBody, signedHook.headers, signKeys.publicKey, {
-  seenNonces: new Set(),
-});
-
-// 3. Offline SaaS License & QR Warranty
-const lic = pqcLicense.generate(
-  { productId: 'studio-pro', customerId: 'cust_1', tier: 'team', expiresAt: null },
-  signKeys.secretKeyHandle
-);
-const licClaims = pqcLicense.verify(lic.certificatePem, signKeys.publicKey);
-
-// 4. FIPS 205 Stateless Hash-Based 30-Year Archival Signature (all 12 SHA2/SHAKE sets supported)
-const archKeys = pqcArchivalSign.generateKeyPair({ suite: 'ed25519-slh-dsa-sha2-128s' });
-const signedDeed = pqcArchivalSign.signDocument(pdfBytes, archKeys.secretKeyHandle, {
-  filename: 'deed-2026.pdf',
-});
-const deedOk = pqcArchivalSign.verifyDocument(signedDeed, pdfBytes, archKeys.publicKey);
-```
-
-### 4. Querying the Offline PQC Standards Intelligence Registry
-
-```typescript
-import { pqcStandards } from 'pqc-for-vibe';
-
-const fips203 = pqcStandards.get('FIPS-203');
-const rsaSchedule = pqcStandards.getDeprecationTimeline('RSA-2048');
-// -> { deprecatedYear: 2030, disallowedYear: 2035, hndlRisk: 'critical_for_encryption', ... }
-```
-
----
-
-## Reference Documentation
-
-- [SKILL.md](./SKILL.md) — Universal AI coding agent routing rules, suite selection & HNDL migration order
-- [SECURITY.md](./SECURITY.md) — Cryptographic Assurance & Limitations Matrix (FIPS 203/204/205 vs CMVP FIPS 140-3, JS/V8 JIT timing realities, GC memory model)
-- [references/algorithm-specs.md](./references/algorithm-specs.md) — Multi-level byte tables, binary wire headers, Cookie/Header/MTU notes
-- [references/kms-and-hsm-adapters.md](./references/kms-and-hsm-adapters.md) — AWS KMS, GCP KMS, HashiCorp Vault Transit, and PKCS#11 HSM `KeyProvider` adapters
-- [references/ecommerce-and-fintech-patterns.md](./references/ecommerce-and-fintech-patterns.md) — Supabase row-bound PII encryption, payment webhooks, and signed fintech ledgers
-- [references/saas-ai-and-chat-patterns.md](./references/saas-ai-and-chat-patterns.md) — `PQT1` tokens, offline `.pqlic` licenses, RAG vector encryption, and 64 KiB E2EE file streaming
-- [references/python-recipes.md](./references/python-recipes.md) — Wire-compatible Python / FastAPI hybrid recipes (`liboqs-python` + `cryptography`)
-- [tests/lab/vectors/README.md](./tests/lab/vectors/README.md) — NIST ACVP KAT provenance & cross-language golden wire vectors
-
----
-
-## Verification & Testing Lab
-
-```bash
-npm install
-npm run typecheck      # Strict TypeScript check (0 errors)
-npm test               # Full regression, policy, zero-leak MCP, AST/HNDL & Lab suite
-npm run test:lab       # Official NIST ACVP KATs, Wycheproof modulus/tamper & fast-check fuzzing
-npm run build          # ESM + CJS + .d.ts (root, ./core, ./node) + executable CLI
-npm run audit:self     # Self-audit codebase with strict AST + HNDL scanner
-```
-
-## License
-
-MIT © [Swapnil Bhatta](https://github.com/swapnilbhatta1)
+[Agent skill](SKILL.md) · [Wire sizes](references/algorithm-specs.md) · [Payments](references/ecommerce-and-fintech-patterns.md) · [SaaS and streaming](references/saas-ai-and-chat-patterns.md) · [Python](references/python-recipes.md) · [KMS and HSM integration sketches](references/kms-and-hsm-adapters.md) · [MIT license](LICENSE)

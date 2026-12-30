@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { existsSync, lstatSync } from 'node:fs';
+import { appendFile, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   ArchivalSuiteId,
@@ -9,8 +9,10 @@ import type {
 } from '../constants.js';
 import { PqcInvalidArgumentError, PqcPolicyViolationError } from '../errors.js';
 import { generateArchivalKeyPair } from '../sign/archival.js';
-import { generateSigningKeyPair } from '../sign/hybrid-sign.js';
-import { decodeUtf8, fromBase64Url, randomBytes, toBase64Url, toHex } from '../utils/encoding.js';
+import { generateSigningKeyPair, resolveSigningPublicKeyAndSuite } from '../sign/hybrid-sign.js';
+import { fromBase64Url, randomBytes, toBase64Url, toHex } from '../utils/encoding.js';
+import { getHybridKemSuite, inferHybridKemSuiteFromPublicKey } from '../vault/kem-suites.js';
+import { computeKeyId, formatKeyId } from '../utils/header.js';
 import { generateEncryptionKeyPair } from '../vault/hybrid-vault.js';
 import {
   sealWithPassphrase,
@@ -34,6 +36,7 @@ export interface ZeroLeakKeyWriteResult {
   readonly secretKeySavedTo: string;
   readonly secretEnvVarName: string;
   readonly publicEnvVarName: string;
+  /** Requested mode for new files. Windows access is governed by the parent ACL. */
   readonly filePermissions: '0600';
   readonly gitignoreUpdated: boolean;
 }
@@ -50,12 +53,19 @@ export function resolveSafeWorkspacePath(
   const resolvedTarget = path.resolve(resolvedRoot, relativeOrChildPath);
   const rel = path.relative(resolvedRoot, resolvedTarget);
 
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(':')) {
     throw new PqcPolicyViolationError(
       `Refusing to write or read key file outside workspace root: "${relativeOrChildPath}"`
     );
   }
 
+  let current = resolvedRoot;
+  for (const segment of rel.split(path.sep)) {
+    current = path.join(current, segment);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new PqcPolicyViolationError('Symlinks are not allowed in output paths');
+    }
+  }
   return {
     resolvedRoot,
     resolvedTarget,
@@ -67,9 +77,21 @@ export function resolveSafeWorkspacePath(
  * Ensures `.env.pqc` and `.pqc/` are present inside `<workspaceRoot>/.gitignore` so generated
  * local secret keys are never accidentally committed to Git.
  */
-export async function ensureWorkspaceGitignoreSafety(workspaceRoot: string): Promise<boolean> {
-  const gitignorePath = path.join(path.resolve(workspaceRoot), '.gitignore');
-  const requiredEntries = ['.env.pqc', '.pqc/'];
+export async function ensureWorkspaceGitignoreSafety(
+  workspaceRoot: string,
+  relativePath = '.env.pqc'
+): Promise<boolean> {
+  const gitignorePath = resolveSafeWorkspacePath(workspaceRoot, '.gitignore').resolvedTarget;
+  if (
+    !/^[a-zA-Z0-9_./ -]+$/.test(relativePath) ||
+    relativePath.trim() !== relativePath ||
+    relativePath.split('/').some((part) => ['.git', '.gitignore'].includes(part.toLowerCase()))
+  ) {
+    throw new PqcPolicyViolationError('Invalid key file path');
+  }
+  const requiredEntries = ['.env.pqc', '.pqc/', '.env.pqc.tmp.*'];
+  if (relativePath !== '.env.pqc')
+    requiredEntries.push('/' + relativePath, '/' + relativePath + '.tmp.*');
 
   let existing = '';
   if (existsSync(gitignorePath)) {
@@ -89,8 +111,8 @@ export async function ensureWorkspaceGitignoreSafety(workspaceRoot: string): Pro
   }
 
   const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
-  const addition = `${prefix}\n# PQC-for-Vibe Zero-Leak Local Secret Keys\n${missing.join('\n')}\n`;
-  await writeFile(gitignorePath, existing + addition, 'utf8');
+  const addition = `${prefix}\n# PQC-for-Vibe Local Secret Keys\n${missing.join('\n')}\n`;
+  await appendFile(gitignorePath, addition, 'utf8');
   return true;
 }
 
@@ -101,13 +123,45 @@ export async function writeAtomic0600File(filePath: string, content: string): Pr
   const dir = path.dirname(filePath);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.tmp.${toHex(randomBytes(6))}`;
-  await writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
+  const file = await open(tempPath, 'wx', 0o600);
   try {
-    await chmod(tempPath, 0o600);
-  } catch {
-    // Windows NTFS ACLs do not expose POSIX chmod bits, handled gracefully
+    try {
+      await file.writeFile(content, 'utf8');
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(tempPath, filePath);
+  } catch (err) {
+    await unlink(tempPath).catch(() => {});
+    throw err;
   }
-  await rename(tempPath, filePath);
+}
+
+function parseEnv(text: string): Map<string, string> {
+  const vars = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (!/^(?:export\s+)?PQC_/i.test(line.trim())) continue;
+    const match = /^(PQC_[A-Z0-9_]+)=(?:"([^"]+)"|'([^']+)'|([\w$-]+))$/.exec(line.trim());
+    if (!match || vars.has(match[1]!)) {
+      throw new PqcInvalidArgumentError(
+        'Malformed or duplicate PQC variable. Check your key file.'
+      );
+    }
+    vars.set(match[1]!, (match[2] ?? match[3] ?? match[4])!);
+  }
+  return vars;
+}
+
+function publicBytes(value: string): Uint8Array {
+  return fromBase64Url(value.replace(/^pqpk1\$/, ''));
+}
+
+function checkKid(vars: Map<string, string>, prefix: string, bytes: Uint8Array): string {
+  const kid = formatKeyId(computeKeyId(bytes));
+  const stored = vars.get(prefix + 'KID');
+  if (stored && stored !== kid) throw new PqcInvalidArgumentError('Stored key ID mismatch');
+  return kid;
 }
 
 function upsertEnvVariables(
@@ -117,7 +171,7 @@ function upsertEnvVariables(
   const lines = existingEnvText.length > 0 ? existingEnvText.split(/\r?\n/) : [];
   if (lines.length === 0) {
     lines.push(
-      '# Generated by PQC-for-Vibe (Zero-Private-Key-Leak 0600 Key Store)',
+      '# Generated by PQC-for-Vibe (plaintext private key material)',
       '# NEVER commit this file or expose *_SECRET_KEY variables via NEXT_PUBLIC_ or VITE_!',
       ''
     );
@@ -158,6 +212,18 @@ export interface ProvisionZeroLeakKeysOptions {
 export async function provisionZeroLeakKeyFile(
   options: ProvisionZeroLeakKeysOptions
 ): Promise<ZeroLeakKeyWriteResult> {
+  return (await provisionKeySet(options))[0]!;
+}
+
+type BatchOptions = Omit<ProvisionZeroLeakKeysOptions, 'keyType'> & {
+  keyType: ProvisionZeroLeakKeysOptions['keyType'] | 'all';
+};
+
+/** Validate and commit all requested families in a single file replacement. */
+export async function provisionKeySet(options: BatchOptions): Promise<ZeroLeakKeyWriteResult[]> {
+  if (options.rotate && options.keyType === 'all') {
+    throw new PqcPolicyViolationError('Rotate one key family at a time');
+  }
   const workspaceRoot = options.workspaceRoot ?? process.cwd();
   const targetRel = options.outRelativePath ?? '.env.pqc';
   const { resolvedRoot, resolvedTarget, relativeDisplay } = resolveSafeWorkspacePath(
@@ -165,132 +231,108 @@ export async function provisionZeroLeakKeyFile(
     targetRel
   );
 
-  const gitignoreUpdated = await ensureWorkspaceGitignoreSafety(resolvedRoot);
-
-  let existingText = '';
-  if (existsSync(resolvedTarget)) {
-    existingText = await readFile(resolvedTarget, 'utf8');
-  }
-
-  if (options.keyType === 'vault') {
-    const suite = options.kemSuite ?? 'x-wing';
-    const kp = generateEncryptionKeyPair({ suite });
-
-    const updates: Array<{ key: string; value: string; comment?: string }> = [];
-    if (options.rotate) {
-      const prevMatch = /^PQC_VAULT_SECRET_KEY="([^"]+)"/m.exec(existingText);
-      if (prevMatch?.[1]) {
-        updates.push({
-          key: 'PQC_VAULT_PREVIOUS_SECRET_KEY',
-          value: prevMatch[1],
-          comment: 'Previous rotated decryption key (decrypt_only)',
+  await mkdir(path.dirname(resolvedTarget), { recursive: true, mode: 0o700 });
+  // Serialize the entire read / validate / replace sequence, including CLI and MCP callers.
+  const lock = resolvedTarget + '.lock';
+  const guard = await open(lock, 'wx', 0o600);
+  try {
+    const gitignoreUpdated = await ensureWorkspaceGitignoreSafety(resolvedRoot, relativeDisplay);
+    const existing = existsSync(resolvedTarget) ? await readFile(resolvedTarget, 'utf8') : '';
+    const vars = parseEnv(existing);
+    if (existing.trim() && !vars.size && !path.basename(resolvedTarget).startsWith('.env')) {
+      throw new PqcPolicyViolationError('Refusing to edit an unrelated file');
+    }
+    const updates: Array<{ key: string; value: string }> = [];
+    const results: ZeroLeakKeyWriteResult[] = [];
+    const families: ProvisionZeroLeakKeysOptions['keyType'][] =
+      options.keyType === 'all' ? ['vault', 'sign', 'archival'] : [options.keyType];
+    for (const keyType of families) {
+      const prefix = { vault: 'PQC_VAULT_', sign: 'PQC_SIGNING_', archival: 'PQC_ARCHIVAL_' }[
+        keyType
+      ];
+      const publicEnvVarName = prefix + 'PUBLIC_KEY';
+      const secretEnvVarName = prefix + 'SECRET_KEY';
+      const pub = vars.get(publicEnvVarName);
+      const sk = vars.get(secretEnvVarName);
+      let oldSuite: string | undefined;
+      if (
+        !options.rotate &&
+        (pub || sk || vars.has(prefix + 'KID') || vars.has(prefix + 'SUITE'))
+      ) {
+        throw new PqcPolicyViolationError(
+          'Key already exists. Use explicit rotation to retain earlier keys.'
+        );
+      }
+      if (options.rotate) {
+        if (keyType === 'archival' || !pub || !sk) {
+          throw new PqcPolicyViolationError('Rotation requires an existing vault or signing pair');
+        }
+        const ring = await FileKeyRingProvider.fromEnvFile(resolvedTarget);
+        const oldKid = checkKid(vars, prefix, publicBytes(pub));
+        const old = (await ring.listKeys()).find((k) => k.kid === oldKid && k.status === 'active');
+        ring.disposeAll();
+        if (!old) throw new PqcInvalidArgumentError('Missing active key');
+        oldSuite = old.suite;
+        // Retain every historical vault seed, but only public verification keys for signing.
+        let history = prefix + 'PREVIOUS_';
+        if ([...vars.keys()].some((name) => name.startsWith(history)))
+          history += oldKid.toUpperCase() + '_';
+        if ([...vars.keys()].some((name) => name.startsWith(history))) {
+          throw new PqcPolicyViolationError('Duplicate key history');
+        }
+        updates.push(
+          { key: history + 'SUITE', value: old.suite },
+          { key: history + 'KID', value: oldKid },
+          { key: history + 'PUBLIC_KEY', value: pub }
+        );
+        if (keyType === 'vault') updates.push({ key: history + 'SECRET_KEY', value: sk });
+      }
+      const kp =
+        keyType === 'vault'
+          ? generateEncryptionKeyPair({
+              suite: options.kemSuite ?? (oldSuite as KemSuiteId | undefined),
+            })
+          : keyType === 'sign'
+            ? generateSigningKeyPair({
+                suite: options.signatureSuite ?? (oldSuite as SignatureSuiteId | undefined),
+              })
+            : generateArchivalKeyPair({ suite: options.archivalSuite });
+      try {
+        updates.push(
+          { key: prefix + 'SUITE', value: kp.suite },
+          { key: prefix + 'KID', value: kp.kidHex },
+          { key: publicEnvVarName, value: kp.prefixedPublicKey },
+          {
+            key: secretEnvVarName,
+            value:
+              'seedBase64Url' in kp && keyType === 'sign'
+                ? kp.seedBase64Url
+                : kp.secretKeyBase64Url,
+          }
+        );
+        results.push({
+          kid: kp.kidHex,
+          suite: kp.suite,
+          nistLevel: kp.nistLevel,
+          publicKey: kp.prefixedPublicKey,
+          secretKeySavedTo: relativeDisplay,
+          secretEnvVarName,
+          publicEnvVarName,
+          filePermissions: '0600',
+          gitignoreUpdated,
         });
+      } finally {
+        kp.secretKey.fill(0);
+        if ('seed' in kp) kp.seed.fill(0);
+        kp.secretKeyHandle.zeroize();
       }
     }
-    updates.push(
-      {
-        key: 'PQC_VAULT_PUBLIC_KEY',
-        value: kp.prefixedPublicKey,
-        comment: `Hybrid KEM (${kp.suite}, Level ${kp.nistLevel}, kid=${kp.kidHex})`,
-      },
-      {
-        key: 'PQC_VAULT_SECRET_KEY',
-        value: kp.secretKeyBase64Url,
-      }
-    );
-
-    const updatedEnv = upsertEnvVariables(existingText, updates);
-    await writeAtomic0600File(resolvedTarget, updatedEnv);
-    kp.secretKey.fill(0);
-    kp.secretKeyHandle.zeroize();
-
-    return {
-      kid: kp.kidHex,
-      suite: kp.suite,
-      nistLevel: kp.nistLevel,
-      publicKey: kp.prefixedPublicKey,
-      secretKeySavedTo: relativeDisplay,
-      secretEnvVarName: 'PQC_VAULT_SECRET_KEY',
-      publicEnvVarName: 'PQC_VAULT_PUBLIC_KEY',
-      filePermissions: '0600',
-      gitignoreUpdated,
-    };
+    await writeAtomic0600File(resolvedTarget, upsertEnvVariables(existing, updates));
+    return results;
+  } finally {
+    await guard.close();
+    await unlink(lock);
   }
-
-  if (options.keyType === 'sign') {
-    const suite = options.signatureSuite ?? 'ed25519-ml-dsa-65';
-    const kp = generateSigningKeyPair({ suite });
-
-    const updates: Array<{ key: string; value: string; comment?: string }> = [];
-    if (options.rotate) {
-      const prevPubMatch = /^PQC_SIGNING_PUBLIC_KEY="([^"]+)"/m.exec(existingText);
-      if (prevPubMatch?.[1]) {
-        updates.push({
-          key: 'PQC_SIGNING_PREVIOUS_PUBLIC_KEY',
-          value: prevPubMatch[1],
-          comment: 'Previous rotated verification public key (verify_only)',
-        });
-      }
-    }
-    updates.push(
-      {
-        key: 'PQC_SIGNING_PUBLIC_KEY',
-        value: kp.prefixedPublicKey,
-        comment: `Hybrid Signature (${kp.suite}, Level ${kp.nistLevel}, kid=${kp.kidHex})`,
-      },
-      {
-        key: 'PQC_SIGNING_SECRET_KEY',
-        value: kp.seedBase64Url,
-      }
-    );
-
-    const updatedEnv = upsertEnvVariables(existingText, updates);
-    await writeAtomic0600File(resolvedTarget, updatedEnv);
-    kp.secretKey.fill(0);
-    kp.seed.fill(0);
-    kp.secretKeyHandle.zeroize();
-
-    return {
-      kid: kp.kidHex,
-      suite: kp.suite,
-      nistLevel: kp.nistLevel,
-      publicKey: kp.prefixedPublicKey,
-      secretKeySavedTo: relativeDisplay,
-      secretEnvVarName: 'PQC_SIGNING_SECRET_KEY',
-      publicEnvVarName: 'PQC_SIGNING_PUBLIC_KEY',
-      filePermissions: '0600',
-      gitignoreUpdated,
-    };
-  }
-
-  const suite = options.archivalSuite ?? 'ed25519-slh-dsa-sha2-128s';
-  const kp = generateArchivalKeyPair({ suite });
-  const updatedEnv = upsertEnvVariables(existingText, [
-    {
-      key: 'PQC_ARCHIVAL_PUBLIC_KEY',
-      value: kp.prefixedPublicKey,
-      comment: `Archival Dual Signature (${kp.suite}, Level ${kp.nistLevel}, kid=${kp.kidHex})`,
-    },
-    {
-      key: 'PQC_ARCHIVAL_SECRET_KEY',
-      value: kp.secretKeyBase64Url,
-    },
-  ]);
-  await writeAtomic0600File(resolvedTarget, updatedEnv);
-  kp.secretKey.fill(0);
-  kp.secretKeyHandle.zeroize();
-
-  return {
-    kid: kp.kidHex,
-    suite: kp.suite,
-    nistLevel: kp.nistLevel,
-    publicKey: kp.prefixedPublicKey,
-    secretKeySavedTo: relativeDisplay,
-    secretEnvVarName: 'PQC_ARCHIVAL_SECRET_KEY',
-    publicEnvVarName: 'PQC_ARCHIVAL_PUBLIC_KEY',
-    filePermissions: '0600',
-    gitignoreUpdated,
-  };
 }
 
 interface SerializedKeyRingRecord {
@@ -406,13 +448,19 @@ export class FileKeyRingProvider extends InMemoryKeyRingProvider {
     const liveKeys = await this.listKeys();
     const statusByKid = new Map(liveKeys.map((k) => [k.kid, k.status]));
 
+    if (liveKeys.length !== this.#recordsForPersistence.size) {
+      throw new PqcInvalidArgumentError(
+        'Cannot persist unmanaged entries. Use addManagedEncryptionKey or addManagedSigningKey.'
+      );
+    }
     const records: SerializedKeyRingRecord[] = [];
     for (const [kid, rec] of this.#recordsForPersistence.entries()) {
       const currentStatus = statusByKid.get(kid) ?? rec.status;
       records.push({
         ...rec,
         status: currentStatus,
-        secretKeyB64: currentStatus === 'revoked' ? '' : rec.secretKeyB64,
+        secretKeyB64:
+          currentStatus === 'revoked' || currentStatus === 'verify_only' ? '' : rec.secretKeyB64,
       });
     }
 
@@ -459,16 +507,13 @@ export class FileKeyRingProvider extends InMemoryKeyRingProvider {
           createdAt: rec.createdAt,
           expiresAt: rec.expiresAt,
         });
-        skBytes.fill(0);
+        skBytes?.fill(0);
         provider.#recordsForPersistence.set(meta.kid, { ...rec });
         if (rec.status === 'revoked') {
           provider.revokeKey(meta.kid);
         }
       } else {
-        const skBytes =
-          rec.status === 'revoked'
-            ? generateSigningKeyPair({ suite: rec.suite as SignatureSuiteId }).secretKey
-            : fromBase64Url(rec.secretKeyB64);
+        const skBytes = rec.status !== 'active' ? undefined : fromBase64Url(rec.secretKeyB64);
         const meta = provider.importSigningKey({
           suite: rec.suite as SignatureSuiteId,
           publicKey: pubBytes,
@@ -477,7 +522,7 @@ export class FileKeyRingProvider extends InMemoryKeyRingProvider {
           createdAt: rec.createdAt,
           expiresAt: rec.expiresAt,
         });
-        skBytes.fill(0);
+        skBytes?.fill(0);
         provider.#recordsForPersistence.set(meta.kid, { ...rec });
         if (rec.status === 'revoked') {
           provider.revokeKey(meta.kid);
@@ -494,60 +539,78 @@ export class FileKeyRingProvider extends InMemoryKeyRingProvider {
     envFilePath: string,
     options: InMemoryKeyRingOptions = {}
   ): Promise<FileKeyRingProvider> {
-    const rawBuf = await readFile(path.resolve(envFilePath));
-    const text = decodeUtf8(new Uint8Array(rawBuf));
-    const vars = new Map<string, string>();
-
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) {
-        continue;
-      }
-      const eq = trimmed.indexOf('=');
-      if (eq <= 0) {
-        continue;
-      }
-      const k = trimmed.slice(0, eq).trim();
-      const v = trimmed
-        .slice(eq + 1)
-        .trim()
-        .replace(/^["']|["']$/g, '');
-      vars.set(k, v);
-    }
-
+    const vars = parseEnv(await readFile(path.resolve(envFilePath), 'utf8'));
     const provider = new FileKeyRingProvider(options);
-
-    const prevVaultSk = vars.get('PQC_VAULT_PREVIOUS_SECRET_KEY');
-    if (prevVaultSk) {
-      const sk = fromBase64Url(prevVaultSk);
-      provider.importEncryptionKey({ secretKey: sk, status: 'decrypt_only' });
-      sk.fill(0);
+    const prefixes = new Set<string>();
+    for (const name of vars.keys()) {
+      const match =
+        /^(PQC_(?:VAULT|SIGNING)_(?:PREVIOUS_(?:[0-9A-F]{16}_)?)?)(?:SUITE|KID|PUBLIC_KEY|SECRET_KEY)$/.exec(
+          name
+        );
+      if (match) prefixes.add(match[1]!);
     }
-
-    const activeVaultSk = vars.get('PQC_VAULT_SECRET_KEY');
-    if (activeVaultSk) {
-      const sk = fromBase64Url(activeVaultSk);
-      provider.importEncryptionKey({ secretKey: sk, status: 'active' });
-      sk.fill(0);
+    try {
+      for (const prefix of prefixes) {
+        const previous = prefix.includes('PREVIOUS_');
+        const pub = vars.get(prefix + 'PUBLIC_KEY');
+        const stored = vars.get(prefix + 'SECRET_KEY');
+        const suite = vars.get(prefix + 'SUITE');
+        const bytes = pub ? publicBytes(pub) : undefined;
+        const secret = stored ? fromBase64Url(stored) : undefined;
+        try {
+          let meta: KeyMetadata;
+          let kind: SerializedKeyRingRecord['kind'];
+          let pk: Uint8Array;
+          if (prefix.startsWith('PQC_VAULT_')) {
+            if (!secret) throw new PqcInvalidArgumentError('Missing vault secret');
+            // Legacy files contained just the previous X-Wing seed.
+            const spec = bytes
+              ? inferHybridKemSuiteFromPublicKey(bytes, suite as KemSuiteId | undefined)
+              : getHybridKemSuite((suite ?? 'x-wing') as KemSuiteId);
+            pk = bytes ?? spec.impl.getPublicKey(secret);
+            checkKid(vars, prefix, pk);
+            kind = 'kem';
+            meta = provider.importEncryptionKey({
+              suite: spec.id,
+              publicKey: pk,
+              secretKey: secret,
+              status: previous ? 'decrypt_only' : 'active',
+            });
+          } else {
+            if (!bytes) throw new PqcInvalidArgumentError('Missing signing public key');
+            pk = bytes;
+            checkKid(vars, prefix, pk);
+            const { suiteSpec } = resolveSigningPublicKeyAndSuite(
+              pk,
+              suite as SignatureSuiteId | undefined
+            );
+            kind = 'signature';
+            meta = provider.importSigningKey({
+              suite: suiteSpec.id,
+              publicKey: pk,
+              secretKey: secret,
+              status: previous ? 'verify_only' : 'active',
+            });
+          }
+          if (provider.#recordsForPersistence.has(meta.kid)) {
+            throw new PqcInvalidArgumentError('Duplicate key ID in key file');
+          }
+          provider.#recordsForPersistence.set(meta.kid, {
+            kind,
+            suite: meta.suite,
+            createdAt: meta.createdAt,
+            status: meta.status,
+            publicKeyB64: toBase64Url(pk),
+            secretKeyB64: meta.status === 'verify_only' ? '' : stored!,
+          });
+        } finally {
+          secret?.fill(0);
+        }
+      }
+      return provider;
+    } catch (err) {
+      provider.disposeAll();
+      throw err;
     }
-
-    const activeSignPk = vars.get('PQC_SIGNING_PUBLIC_KEY');
-    const activeSignSk = vars.get('PQC_SIGNING_SECRET_KEY');
-    if (activeSignPk && activeSignSk) {
-      const rawPub = activeSignPk.startsWith('pqpk1$') ? activeSignPk.slice(6) : activeSignPk;
-      const pkBytes = fromBase64Url(rawPub);
-      const seedOrSk = fromBase64Url(activeSignSk);
-      const expanded =
-        seedOrSk.length === 64 ? generateSigningKeyPair(seedOrSk).secretKey : seedOrSk;
-      provider.importSigningKey({
-        publicKey: pkBytes,
-        secretKey: expanded,
-        status: 'active',
-      });
-      seedOrSk.fill(0);
-      expanded.fill(0);
-    }
-
-    return provider;
   }
 }

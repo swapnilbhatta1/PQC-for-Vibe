@@ -133,12 +133,13 @@ describe('Flow 5: Quantum-Vulnerability & Vibe-Code Static Scanner + CycloneDX C
       const cbomOutPath = path.join(tmpWorkspace, 'cbom.json');
       const auditExit = await runCli(['audit', tmpWorkspace, '--cbom', cbomOutPath, '--strict']);
       expect(auditExit).toBe(0);
+      expect((await scanCodebase(tmpWorkspace)).skipped.lineDirectives).toBe(2);
       const cbomRaw = JSON.parse(await readFile(cbomOutPath, 'utf8'));
       expect(cbomRaw.bomFormat).toBe('CycloneDX');
 
       // 4. CLI `verify` validates a signed PQT1 token
       const signKp = pqcSign.generateKeyPair();
-      const token = pqcToken.issue({ sub: 'cli_user' }, signKp.seedBase64Url);
+      const token = pqcToken.issue({ sub: 'cli_user' }, signKp.secretKeyHandle);
       const verifyExit = await runCli([
         'verify',
         '--type',

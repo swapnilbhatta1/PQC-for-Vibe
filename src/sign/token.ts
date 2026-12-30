@@ -214,10 +214,11 @@ export async function issueTokenWithProvider<T extends Record<string, unknown>>(
   const signingInput = `${PQT1_TOKEN_PREFIX}.${payloadBase64Url}`;
   const contextBytes = validateContextString(DOMAIN_TOKEN_V1);
 
-  const { signature } = await provider.signWithActiveKey(
+  const { signature, kid } = await provider.signWithActiveKey(
     encodeUtf8(signingInput),
     contextBytes
   );
+  if (kid !== activeSignKey.kid) throw new PqcInvalidArgumentError('Signing key changed. Retry issuance.');
   return `${signingInput}.${toBase64Url(signature)}`;
 }
 

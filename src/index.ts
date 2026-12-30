@@ -1,5 +1,5 @@
 /**
- * PQC-for-Vibe v1.3.0 — Universal Post-Quantum Cryptography SDK & Vibe-Coding Auditor
+ * PQC-for-Vibe v2.0.0 — Universal Post-Quantum Cryptography SDK & Vibe-Coding Auditor
  *
  * Runtime Portability Guarantee:
  * This root entry point (`pqc-for-vibe`) imports ZERO `node:fs`, `node:path`, or `node:child_process`
@@ -178,6 +178,8 @@ export {
   signWebhookPayload,
   verifyWebhookPayload,
   verifyWebhookPayloadOrThrow,
+  verifyWebhookWithStore,
+  type ClaimWebhookNonce,
   type SignedWebhookHeaders,
   type SignWebhookOptions,
   type VerifyWebhookOptions,

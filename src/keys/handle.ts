@@ -49,7 +49,7 @@ export class SecretKeyHandle {
       throw new PqcInvalidArgumentError('SecretKeyHandle requires a non-empty kid string');
     }
     // Detach into an owned copy so external caller mutation or retention cannot alias internal state
-    this.#secretBytes = secretBytes.slice();
+    this.#secretBytes = new Uint8Array(secretBytes);
     this.kid = metadata.kid.trim().toLowerCase();
     this.suite = metadata.suite;
     this.nistLevel = metadata.nistLevel;
@@ -145,4 +145,12 @@ export class SecretKeyHandle {
 
 export function isSecretKeyHandle(value: unknown): value is SecretKeyHandle {
   return value instanceof SecretKeyHandle;
+}
+
+/** Keep explicit export access while excluding key material from routine logging and object spreads. */
+export function protectKeyPair<T extends object>(pair: T): T {
+  for (const name of ['seed', 'secretKey', 'secretKeyBase64Url', 'seedBase64Url']) {
+    if (Object.hasOwn(pair, name)) Object.defineProperty(pair, name, { enumerable: false });
+  }
+  return pair;
 }

@@ -1,6 +1,6 @@
 # SaaS, AI Agent / RAG, E2EE Chat & Browser Extension Patterns
 
-Production recipes for replacing vulnerable JWTs and crackable regex license keys, encrypting AI vector database chunks, signing agent-to-agent tool calls, and streaming end-to-end encrypted files.
+Integration examples for custom tokens and licenses, encrypting AI vector database chunks, signing agent-to-agent tool calls, and streaming end-to-end encrypted files.
 
 ---
 
@@ -17,6 +17,7 @@ export function issueSessionToken(user: { id: string; orgId: string; plan: 'free
     { orgId: user.orgId, plan: user.plan },
     process.env.PQC_SIGNING_SECRET_KEY!,
     {
+      suite: 'ed25519-ml-dsa-65',
       subject: user.id,
       issuer: 'https://auth.my-vibe-saas.com',
       audience: 'https://api.my-vibe-saas.com',
@@ -48,7 +49,7 @@ export function authenticateRequest(authHeader: string | null) {
 
 ## 2. Offline-Verifiable Desktop, CLI & Mobile SaaS License Keys (`pqcLicense`)
 
-Embed **only** the 1,984-byte `PQC_SIGNING_PUBLIC_KEY` inside your Electron, Tauri, React Native, or CLI binary. Even if an attacker reverse-engineers the entire client binary, they cannot forge a valid `Ed25519 + ML-DSA-65` license key without breaking both classical discrete logs and Module-LWE lattices.
+Embed **only** the 1,984-byte `PQC_SIGNING_PUBLIC_KEY` inside your Electron, Tauri, React Native, or CLI binary. A valid signature authenticates the license. A local client can still be modified to skip verification.
 
 ```typescript
 import { pqcLicense } from 'pqc-for-vibe';
@@ -75,11 +76,11 @@ export function activateOfflineLicense(certificateOrKeyText: string) {
 
 ---
 
-## 3. Zero-Knowledge AI Chat Memory, Vector DB RAG Vault & Signed Agent Tool Calls
+## 3. Client-encrypted AI Chat Memory, Vector DB RAG Vault & Signed Agent Tool Calls
 
 ### 3.1 Client-Encrypted RAG Chunk Payloads (pgvector / Pinecone / Qdrant)
 
-Vector databases frequently store sensitive customer documents in plaintext `metadata.text` alongside embeddings. Encrypt every chunk's raw text and metadata with `pqcVault` bound to `(tenantId, docId, chunkIndex)` so compromised vector DB snapshots leak zero plaintext:
+Vector databases frequently store sensitive customer documents in plaintext `metadata.text` alongside embeddings. Encrypt every chunk's raw text and metadata with `pqcVault` bound to `(tenantId, docId, chunkIndex)` to protect chunk text. Embeddings and record IDs can still disclose information.
 
 ```typescript
 import { pqcVault } from 'pqc-for-vibe';
@@ -117,7 +118,7 @@ export function signAgentToolInvocation(
   return pqcToken.issue(
     { tool: toolName, argsSha256: argsHash },
     orchestratorSecretKey,
-    { expiresIn: '60s', audience: 'worker-agent-pool', issuer: 'orchestrator-agent' }
+    { suite: 'ed25519-ml-dsa-65', expiresIn: '60s', audience: 'worker-agent-pool', issuer: 'orchestrator-agent' }
   );
 }
 ```
@@ -126,7 +127,7 @@ export function signAgentToolInvocation(
 
 ## 4. End-to-End Encrypted (E2EE) Large File Streaming (`pqcStream`) & Passphrase Sync (`pqcPassphraseVault`)
 
-### 4.1 Zero-Knowledge User Key Hierarchy from a Human Passphrase
+### 4.1 Local User Key Hierarchy from a Human Passphrase
 
 ```typescript
 import { pqcPassphraseVault } from 'pqc-for-vibe';
@@ -153,14 +154,15 @@ export async function encryptFileToDisk(
   inputPath: string,
   outputPath: string,
   recipientPublicKey: string,
-  roomId: string
+  roomId: string,
+  originalFilename: string
 ) {
   const encryptedGenerator = pqcStream.encryptStream(
     createReadStream(inputPath),
     recipientPublicKey,
     {
       chunkByteLength: 65536,
-      aadContext: `room:${roomId}|file:${inputPath}`,
+      aadContext: `room:${roomId}|file:${originalFilename}`,
     }
   );
   await pipeline(Readable.from(encryptedGenerator), createWriteStream(outputPath));
@@ -180,6 +182,7 @@ export async function decryptFileFromDisk(
       aadContext: `room:${roomId}|file:${originalFilename}`,
     }
   );
-  await pipeline(Readable.from(decryptedGenerator), createWriteStream(outputPath));
+  // outputPath must be a private temporary destination. Publish it only after success.
+  await pipeline(Readable.from(decryptedGenerator), createWriteStream(outputPath, {flags: 'wx', mode: 0o600}));
 }
 ```

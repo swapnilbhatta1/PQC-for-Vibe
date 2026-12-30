@@ -1,3 +1,4 @@
+import { protectKeyPair } from '../keys/handle.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
@@ -160,7 +161,7 @@ function extractSecretSeedBytes(candidate: DecryptionKeyCandidate): Uint8Array {
       bytes.length
     );
   }
-  return bytes.slice();
+  return new Uint8Array(bytes);
 }
 
 function resolveMatchingSecretKeyForSuite(
@@ -301,7 +302,7 @@ export function generateEncryptionKeyPair(
       purpose: 'kem',
     });
 
-    return {
+    return protectKeyPair({
       suite: suiteSpec.id,
       nistLevel: suiteSpec.nistLevel,
       algId: suiteSpec.algId,
@@ -313,7 +314,7 @@ export function generateEncryptionKeyPair(
       publicKeyBase64Url,
       prefixedPublicKey: `${PQPK1_PUBLIC_KEY_PREFIX}${publicKeyBase64Url}`,
       secretKeyBase64Url: toBase64Url(secretKey),
-    };
+    });
   } finally {
     zeroize(internalSeed);
   }

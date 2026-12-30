@@ -1,25 +1,13 @@
 ---
-description: Enforce NIST FIPS 203/204/205 Post-Quantum Hybrid Cryptography, Zero-Private-Key-Leak key handling, HNDL prioritization, and TLS/SSH PQC readiness using pqc-for-vibe (v1.3).
+description: Hybrid cryptography and migration guidance for PQC-for-Vibe 2
 globs: "**/*"
-alwaysApply: true
+alwaysApply: false
 ---
 
-# Post-Quantum Security Rules (PQC-for-Vibe v1.3)
+# PQC-for-Vibe 2
 
-When implementing or reviewing encryption, auth tokens, webhooks, license keys, E2EE streams, archival signatures, or TLS/SSH configs:
+For project crypto work, use the local `pqc-for-vibe` skill under `.agents/skills` or `.claude/skills`. In the SDK source tree see the root SKILL.md. Check the installed version and existing key store before changing code. Never print or send private keys to an agent. Never re-provision an existing project as a recovery step.
 
-## Hard Prohibitions & Zero-Key-Leak Guardrails
-- NEVER generate `RSA`, `ECDSA`, `ECDH`, `DSA`, `DH`, `RS256`, `ES256`, `PS256`, `secp256k1`, `node-rsa`, `elliptic`, standalone `tweetnacl.box`, deprecated `crystals-kyber`, or unfinalized Draft FIPS 206 (`Falcon` / `FN-DSA`).
-- NEVER print, log, or return raw private keys or seeds into LLM prompt windows, `console.log()`, or `NEXT_PUBLIC_` / `VITE_` / `EXPO_PUBLIC_` variables. Use `npx pqc-for-vibe keygen` or MCP `keygen` / `rotate_key` (writes `0600` `.env.pqc` + updates `.gitignore`) and keep in-memory keys inside `SecretKeyHandle` or `KeyProvider` (`InMemoryKeyRingProvider`, `FileKeyRingProvider`).
-- NEVER encrypt bulk records without `AES-256-GCM` and contextual `aadContext` (`table:<t>|col:<c>|id:<pk>`).
-- NEVER allow single-algorithm verification or suite downgrade; pass `policy: { minSecurityLevel: 3, requireHybrid: true, revokedKeyIds }` on verification and decryption boundaries.
+Use default X-Wing for new application envelopes and Ed25519 + ML-DSA-65 for new hybrid signatures where protocols permit. Bind record-specific AAD. Use a SecretKeyHandle or explicitly identify the signing suite for raw secrets. Check both signatures and trusted key IDs. Use shared atomic nonce tracking for distributed webhook receivers. Preserve external protocol compatibility.
 
-## Required Drop-In Modules
-- **Edge / Browser / Node Portable Core (`pqc-for-vibe`)**:
-  - `pqcVault` (`x-wing` Level 3 default; `ml-kem-512-x25519` Level 1; `ml-kem-768-p256` Level 3; `ml-kem-1024-x25519` & `ml-kem-1024-p384` Level 5)
-  - `pqcToken`, `pqcWebhook`, `pqcLicense`, `pqcSign` (`ed25519-ml-dsa-65` Level 3 default; `ed25519-ml-dsa-44` Level 2; `p256-ml-dsa-65` Level 3; `ed25519-ml-dsa-87` Level 5)
-  - `pqcArchivalSign` (`Ed25519` + all 12 FIPS 205 `SLH-DSA` SHA2/SHAKE parameter sets)
-  - `pqcStream` (64 KiB STREAM-AEAD `PQS1`) & `pqcPassphraseVault` (`Argon2id` 64 MiB + `HKDF-SHA512`)
-- **Node-Only KeyRings & Auditing (`pqc-for-vibe/node`)**: `FileKeyRingProvider`, `scanCodebase`, `validateProtocolConfigFile`.
-- **TLS 1.3 & OpenSSH Configs**: Require `X25519MLKEM768` in `nginx.conf`/`openssl.cnf` and `mlkem768x25519-sha256` in `sshd_config`.
-- **Audit Gate**: Run `npx pqc-for-vibe audit ./ --strict` and prioritize HNDL confidentiality vaults (Priority 1) ahead of short-lived session signatures (Priority 3).
+Run the project's tests and review scanner coverage. Treat scores as hints only. Consult SECURITY.md for limits. No independent audit or NIST certification is claimed.

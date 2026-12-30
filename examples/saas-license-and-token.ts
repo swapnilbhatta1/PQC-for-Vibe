@@ -15,7 +15,7 @@ async function main(): Promise<void> {
       role: 'owner',
       scopes: ['projects:write', 'deployments:promote'],
     },
-    saasKeys.seedBase64Url,
+    saasKeys.secretKeyHandle,
     {
       subject: 'usr_swapnil_01',
       issuer: 'https://auth.vibesecure.dev',
@@ -48,7 +48,7 @@ async function main(): Promise<void> {
       maxActivations: 25,
       features: { localModels: true, airgappedAudit: true },
     },
-    saasKeys.seedBase64Url
+    saasKeys.secretKeyHandle
   );
 
   console.log('Generated .pqlic Certificate Header Preview:');

@@ -27,8 +27,9 @@ describe('Flow 2: Hybrid Digital Signatures (Ed25519 + ML-DSA-65)', () => {
     expect(keys.secretKey.length).toBe(HYBRID_SIGN_SECRET_KEY_BYTE_LENGTH); // 4064
     expect(keys.seed.length).toBe(HYBRID_SIGN_SEED_BYTE_LENGTH); // 64
 
-    const sigFromFullKey = pqcSign.sign('ledger-tx-001', keys.secretKey, { purpose: 'ledger' });
+    const sigFromFullKey = pqcSign.sign('ledger-tx-001', keys.secretKey, { suite: keys.suite, purpose: 'ledger' });
     const sigFromCompactSeed = pqcSign.sign('ledger-tx-001', keys.seedBase64Url, {
+      suite: keys.suite,
       purpose: 'ledger',
     });
 
@@ -46,7 +47,7 @@ describe('Flow 2: Hybrid Digital Signatures (Ed25519 + ML-DSA-65)', () => {
 
   it('enforces Strict AND-Verification: tampering or stripping EITHER Ed25519 OR ML-DSA-65 returns false', () => {
     const message = 'transfer:50000:USD:acc_1->acc_2';
-    const validSig = pqcSign.sign(message, keys.secretKey, { purpose: 'settlement' });
+    const validSig = pqcSign.sign(message, keys.secretKeyHandle, { purpose: 'settlement' });
 
     // 1. Corrupt ONLY the classical Ed25519 half (byte 10 of [0..63]); ML-DSA-65 half remains valid
     const corruptedEdHalf = validSig.slice();
@@ -76,13 +77,13 @@ describe('Flow 2: Hybrid Digital Signatures (Ed25519 + ML-DSA-65)', () => {
   });
 
   it('enforces FIPS 204 domain separation context boundaries', () => {
-    const sig = pqcSign.sign('payload', keys.secretKey, { purpose: 'purpose-alpha' });
+    const sig = pqcSign.sign('payload', keys.secretKeyHandle, { purpose: 'purpose-alpha' });
     expect(pqcSign.verify(sig, 'payload', keys.publicKey, { purpose: 'purpose-beta' })).toBe(false);
 
-    expect(() => pqcSign.sign('payload', keys.secretKey, { purpose: '   ' })).toThrow(
+    expect(() => pqcSign.sign('payload', keys.secretKeyHandle, { purpose: '   ' })).toThrow(
       PqcContextError
     );
-    expect(() => pqcSign.sign('payload', keys.secretKey, { purpose: 'x'.repeat(250) })).toThrow(
+    expect(() => pqcSign.sign('payload', keys.secretKeyHandle, { purpose: 'x'.repeat(250) })).toThrow(
       PqcContextError
     );
   });
@@ -95,7 +96,7 @@ describe('Flow 2 Modules: pqcToken, pqcWebhook, pqcLicense & Cross-Context Repla
     const now = 1_800_000_000;
     const token = pqcToken.issue(
       { role: 'admin', tier: 'pro' },
-      keys.seedBase64Url,
+      keys.secretKeyHandle,
       {
         subject: 'usr_101',
         issuer: 'https://auth.example.com',
@@ -136,13 +137,13 @@ describe('Flow 2 Modules: pqcToken, pqcWebhook, pqcLicense & Cross-Context Repla
     ).toThrow(PqcTokenError);
 
     // Forbidden alg: none smuggling
-    expect(() => pqcToken.issue({ alg: 'none' }, keys.secretKey)).toThrow();
+    expect(() => pqcToken.issue({ alg: 'none' }, keys.secretKeyHandle)).toThrow();
   });
 
   it('signs and verifies webhooks with freshness tolerance and nonce replay deduplication', () => {
     const now = 1_800_000_000;
     const body = JSON.stringify({ orderId: 'ORD-55', paid: true });
-    const signed = pqcWebhook.signPayload(body, keys.seedBase64Url, {
+    const signed = pqcWebhook.signPayload(body, keys.secretKeyHandle, {
       timestampUnixSeconds: now,
     });
 
@@ -180,7 +181,7 @@ describe('Flow 2 Modules: pqcToken, pqcWebhook, pqcLicense & Cross-Context Repla
     ).toBe(false);
 
     // Stale timestamp outside 300s window fails
-    const staleSigned = pqcWebhook.signPayload(body, keys.seedBase64Url, {
+    const staleSigned = pqcWebhook.signPayload(body, keys.secretKeyHandle, {
       timestampUnixSeconds: now - 301,
     });
     expect(
@@ -203,7 +204,7 @@ describe('Flow 2 Modules: pqcToken, pqcWebhook, pqcLicense & Cross-Context Repla
         maxActivations: 10,
         issuedAtUnixSeconds: now,
       },
-      keys.seedBase64Url
+      keys.secretKeyHandle
     );
 
     for (const representation of [bundle.licenseKey, bundle.certificatePem, bundle.qrPayload]) {
@@ -244,13 +245,13 @@ describe('Flow 2 Modules: pqcToken, pqcWebhook, pqcLicense & Cross-Context Repla
     const tokenSigningInput = `pqt1.${fakeTokenPayload}`;
 
     // 1. Sign tokenSigningInput using pqcSign ("pqc-vibe:sign:v1:token") -> replay into pqcToken.verify
-    const generalSigB64 = pqcSign.signBase64Url(tokenSigningInput, keys.secretKey, {
+    const generalSigB64 = pqcSign.signBase64Url(tokenSigningInput, keys.secretKeyHandle, {
       purpose: 'token',
     });
     expect(pqcToken.verify(`${tokenSigningInput}.${generalSigB64}`, keys.publicKey)).toBe(false);
 
     // 2. Splice a real webhook signature into pqcToken.verify and pqcLicense.verify -> both return false!
-    const webhookSigned = pqcWebhook.signPayload(tokenSigningInput, keys.secretKey);
+    const webhookSigned = pqcWebhook.signPayload(tokenSigningInput, keys.secretKeyHandle);
     expect(
       pqcToken.verify(`${tokenSigningInput}.${webhookSigned.signature}`, keys.publicKey)
     ).toBe(false);
@@ -259,7 +260,7 @@ describe('Flow 2 Modules: pqcToken, pqcWebhook, pqcLicense & Cross-Context Repla
     ).toBe(false);
 
     // 3. Splice a real token signature into pqcLicense.verify -> returns false!
-    const realToken = pqcToken.issue({ sub: 'u1' }, keys.secretKey);
+    const realToken = pqcToken.issue({ sub: 'u1' }, keys.secretKeyHandle);
     const [, realTokenPayloadB64, realTokenSigB64] = realToken.split('.');
     expect(
       pqcLicense.verify(`PQLIC-${realTokenPayloadB64}.${realTokenSigB64}`, keys.publicKey)

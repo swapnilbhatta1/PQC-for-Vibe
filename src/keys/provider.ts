@@ -1,8 +1,4 @@
-import type {
-  KemSuiteId,
-  NistSecurityLevel,
-  SignatureSuiteId,
-} from '../constants.js';
+import type { KemSuiteId, NistSecurityLevel, SignatureSuiteId } from '../constants.js';
 import {
   PqcAuthenticationError,
   PqcInvalidArgumentError,
@@ -11,16 +7,15 @@ import {
 } from '../errors.js';
 import {
   generateSigningKeyPair,
-  getHybridSignatureSuite,
+  deriveSigningPublicKey,
+  normalizeSigningSecretKeyForSuite,
   resolveSigningPublicKeyAndSuite,
   signWithContextBytes,
   type SigningSecretKeyInput,
 } from '../sign/hybrid-sign.js';
+import { concatBytes, constantTimeEqual, zeroize } from '../utils/encoding.js';
 import { computeKeyId, formatKeyId } from '../utils/header.js';
-import {
-  getHybridKemSuite,
-  HYBRID_KEM_SUITES,
-} from '../vault/kem-suites.js';
+import { getHybridKemSuite, HYBRID_KEM_SUITES } from '../vault/kem-suites.js';
 import { SecretKeyHandle } from './handle.js';
 
 export type KeyLifecycleStatus = 'active' | 'verify_only' | 'decrypt_only' | 'revoked';
@@ -96,7 +91,7 @@ interface StoredSigningKeyEntry {
   kind: 'signature';
   suite: SignatureSuiteId;
   publicKey: Uint8Array;
-  secretHandle: SecretKeyHandle;
+  secretHandle?: SecretKeyHandle;
   metadata: KeyMetadata;
 }
 
@@ -141,14 +136,18 @@ export class InMemoryKeyRingProvider implements KeyProvider {
   ): KeyMetadata {
     const spec = getHybridKemSuite(suite);
     const { publicKey, secretKey } = spec.impl.keygen();
-    return this.importEncryptionKey({
-      suite,
-      publicKey,
-      secretKey,
-      status: options.makeActive === false ? 'decrypt_only' : 'active',
-      expiresAt: options.expiresAt,
-      operationLabel: 'generate',
-    });
+    try {
+      return this.importEncryptionKey({
+        suite,
+        publicKey,
+        secretKey,
+        status: options.makeActive === false ? 'decrypt_only' : 'active',
+        expiresAt: options.expiresAt,
+        operationLabel: 'generate',
+      });
+    } finally {
+      zeroize(secretKey);
+    }
   }
 
   public importEncryptionKey(params: {
@@ -163,9 +162,16 @@ export class InMemoryKeyRingProvider implements KeyProvider {
     const suite = params.suite ?? 'x-wing';
     const spec = getHybridKemSuite(suite);
     const publicKey = params.publicKey
-      ? params.publicKey.slice()
+      ? new Uint8Array(params.publicKey)
       : spec.impl.getPublicKey(params.secretKey);
 
+    if (
+      params.publicKey &&
+      params.status !== 'revoked' &&
+      !constantTimeEqual(publicKey, spec.impl.getPublicKey(params.secretKey))
+    ) {
+      throw new PqcInvalidArgumentError('Encryption key pair mismatch');
+    }
     if (publicKey.length !== spec.publicKeyBytes) {
       throw new PqcInvalidArgumentError(
         `Invalid ${suite} publicKey length: expected ${spec.publicKeyBytes}, got ${publicKey.length}`
@@ -173,6 +179,9 @@ export class InMemoryKeyRingProvider implements KeyProvider {
     }
 
     const kid = formatKeyId(computeKeyId(publicKey));
+    if (this.#entries.get(kid)?.metadata.status === 'revoked') {
+      throw new PqcPolicyViolationError('Cannot re-import a revoked key');
+    }
     const status = params.status ?? 'active';
 
     if (status === 'active') {
@@ -208,6 +217,7 @@ export class InMemoryKeyRingProvider implements KeyProvider {
       createdAt,
     });
 
+    this.#entries.get(kid)?.secretHandle?.zeroize();
     this.#entries.set(kid, {
       kind: 'kem',
       suite,
@@ -238,37 +248,65 @@ export class InMemoryKeyRingProvider implements KeyProvider {
     options: { makeActive?: boolean; expiresAt?: string } = {}
   ): KeyMetadata {
     const kp = generateSigningKeyPair({ suite });
-    return this.importSigningKey({
-      suite,
-      publicKey: kp.publicKey,
-      secretKey: kp.secretKey,
-      status: options.makeActive === false ? 'verify_only' : 'active',
-      expiresAt: options.expiresAt,
-      operationLabel: 'generate',
-    });
+    try {
+      return this.importSigningKey({
+        suite,
+        publicKey: kp.publicKey,
+        secretKey: kp.secretKey,
+        status: options.makeActive === false ? 'verify_only' : 'active',
+        expiresAt: options.expiresAt,
+        operationLabel: 'generate',
+      });
+    } finally {
+      zeroize(kp.secretKey, kp.seed);
+      kp.secretKeyHandle.zeroize();
+    }
   }
 
   public importSigningKey(params: {
     suite?: SignatureSuiteId;
     publicKey: Uint8Array;
-    secretKey: SigningSecretKeyInput;
+    secretKey?: SigningSecretKeyInput;
     status?: 'active' | 'verify_only' | 'revoked';
     createdAt?: string;
     expiresAt?: string;
     operationLabel?: 'generate' | 'import';
   }): KeyMetadata {
-    const { pkBytes, suiteSpec } = resolveSigningPublicKeyAndSuite(
-      params.publicKey,
-      params.suite
-    );
+    const { pkBytes, suiteSpec } = resolveSigningPublicKeyAndSuite(params.publicKey, params.suite);
     const kid = formatKeyId(computeKeyId(pkBytes));
+    if (this.#entries.get(kid)?.metadata.status === 'revoked') {
+      throw new PqcPolicyViolationError('Cannot re-import a revoked key');
+    }
     const status = params.status ?? 'active';
-
+    let secretHandle: SecretKeyHandle | undefined;
     if (status === 'active') {
+      if (
+        !params.secretKey ||
+        !constantTimeEqual(pkBytes, deriveSigningPublicKey(params.secretKey, suiteSpec.id))
+      ) {
+        throw new PqcInvalidArgumentError('Missing or mismatched signing key');
+      }
+      const parts = normalizeSigningSecretKeyForSuite(params.secretKey, suiteSpec.id);
+      const owned = concatBytes(parts.classicalSecretKey, parts.mlDsaSecretKey);
+      try {
+        secretHandle = new SecretKeyHandle(owned, {
+          kid,
+          suite: suiteSpec.id,
+          nistLevel: suiteSpec.nistLevel,
+          purpose: 'signature',
+          createdAt: params.createdAt,
+        });
+      } finally {
+        zeroize(owned);
+        if (parts.ephemeralClassical) zeroize(parts.classicalSecretKey);
+        if (parts.ephemeralMlDsa) zeroize(parts.mlDsaSecretKey);
+      }
       for (const [existingKid, existing] of this.#entries.entries()) {
         if (existing.kind === 'signature' && existing.metadata.status === 'active') {
+          existing.secretHandle?.zeroize();
           this.#entries.set(existingKid, {
             ...existing,
+            secretHandle: undefined,
             metadata: Object.freeze({ ...existing.metadata, status: 'verify_only' }),
           });
         }
@@ -285,26 +323,11 @@ export class InMemoryKeyRingProvider implements KeyProvider {
       status,
     });
 
-    const secretHandle =
-      params.secretKey instanceof SecretKeyHandle
-        ? params.secretKey
-        : new SecretKeyHandle(
-            params.secretKey instanceof Uint8Array
-              ? params.secretKey
-              : generateSigningKeyPair({ suite: suiteSpec.id }).secretKey,
-            {
-              kid,
-              suite: suiteSpec.id,
-              nistLevel: suiteSpec.nistLevel,
-              purpose: 'signature',
-              createdAt,
-            }
-          );
-
+    this.#entries.get(kid)?.secretHandle?.zeroize();
     this.#entries.set(kid, {
       kind: 'signature',
       suite: suiteSpec.id,
-      publicKey: pkBytes.slice(),
+      publicKey: new Uint8Array(pkBytes),
       secretHandle,
       metadata,
     });
@@ -328,7 +351,7 @@ export class InMemoryKeyRingProvider implements KeyProvider {
     if (!entry) {
       throw new PqcKeyIdMismatchError(normalized);
     }
-    entry.secretHandle.zeroize();
+    entry.secretHandle?.zeroize();
     const updatedMeta: KeyMetadata = Object.freeze({
       ...entry.metadata,
       status: 'revoked',
@@ -362,10 +385,7 @@ export class InMemoryKeyRingProvider implements KeyProvider {
     );
   }
 
-  public async decapsulateWithKid(
-    kid: string,
-    kemCipherText: Uint8Array
-  ): Promise<Uint8Array> {
+  public async decapsulateWithKid(kid: string, kemCipherText: Uint8Array): Promise<Uint8Array> {
     const normalized = kid.trim().toLowerCase();
     const entry = this.#entries.get(normalized);
     if (!entry || entry.kind !== 'kem') {
@@ -388,7 +408,7 @@ export class InMemoryKeyRingProvider implements KeyProvider {
   ): Promise<{ kid: string; signature: Uint8Array }> {
     for (const entry of this.#entries.values()) {
       if (entry.kind === 'signature' && entry.metadata.status === 'active') {
-        getHybridSignatureSuite(entry.suite);
+        if (!entry.secretHandle) throw new PqcInvalidArgumentError('Missing signing key');
         const signature = signWithContextBytes(
           transcript,
           entry.secretHandle,
@@ -429,7 +449,7 @@ export class InMemoryKeyRingProvider implements KeyProvider {
    */
   public disposeAll(): void {
     for (const entry of this.#entries.values()) {
-      entry.secretHandle.zeroize();
+      entry.secretHandle?.zeroize();
     }
   }
 }

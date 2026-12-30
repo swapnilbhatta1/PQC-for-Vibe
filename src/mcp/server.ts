@@ -13,6 +13,7 @@ import {
 import { formatTerminalScorecard, scanCodebase } from '../audit/scanner.js';
 import type { ArchivalSuiteId, KemSuiteId, SignatureSuiteId } from '../constants.js';
 import {
+  provisionKeySet,
   provisionZeroLeakKeyFile,
   resolveSafeWorkspacePath,
 } from '../keys/file-provider.js';
@@ -52,7 +53,7 @@ const RECIPE_FILE_MAP: Record<string, { title: string; relativePath: string }> =
     relativePath: 'SKILL.md',
   },
   'algorithm-specs': {
-    title: 'NIST FIPS 203/204/205 Multi-Level Hybrid Byte Sizes & Wire Specs',
+    title: 'Algorithm and wire format notes',
     relativePath: 'references/algorithm-specs.md',
   },
   'ecommerce-fintech': {
@@ -64,36 +65,36 @@ const RECIPE_FILE_MAP: Record<string, { title: string; relativePath: string }> =
     relativePath: 'references/saas-ai-and-chat-patterns.md',
   },
   python: {
-    title: 'Python / FastAPI / Django Hybrid PQC Recipes (liboqs + cryptography)',
+    title: 'Python interoperability with cryptography',
     relativePath: 'references/python-recipes.md',
   },
   'kms-hsm': {
-    title: 'AWS KMS, Google Cloud KMS, HashiCorp Vault & PKCS#11 HSM KeyProvider Adapters',
+    title: 'KMS and HSM integration guidance',
     relativePath: 'references/kms-and-hsm-adapters.md',
   },
 };
 
 /**
- * Creates a hardened Zero-Private-Key-Leak `McpServer` instance (v1.3.0).
- *
- * Security Invariant:
- * `keygen` and `rotate_key` NEVER emit raw `secretKey`, `seed`, or `.env` secret strings
- * into MCP JSON/text responses or LLM context windows. Secret material is written directly
- * to disk inside `workspaceRoot` with atomic `0o600` permissions and `.gitignore` protection.
+ * Key provisioning returns public metadata. The caller must protect the local
+ * workspace and restrict access to plaintext key files, including Windows ACLs.
  */
-export function createPqcMcpServer(): McpServer {
+export function createPqcMcpServer(workspace = process.cwd()): McpServer {
+  const root = path.resolve(workspace);
+  function inside(value: string): string {
+    return path.resolve(root, value) === root ? root : resolveSafeWorkspacePath(root, value).resolvedTarget;
+  }
   const server = new McpServer({
     name: 'pqc-for-vibe',
-    version: '1.3.0',
+    version: '2.0.0',
   });
 
-  // 1. Tool: keygen (Zero-Private-Key-Leak Architecture)
+  // 1. Tool: keygen
   server.registerTool(
     'keygen',
     {
-      title: 'Provision Post-Quantum Hybrid Keypair (Zero-Private-Key-Leak)',
+      title: 'Provision Post-Quantum Hybrid Keypair',
       description:
-        'Generates NIST FIPS 203/204/205 hybrid keypairs and saves secret keys directly to a local 0600 file (.env.pqc) inside workspaceRoot while updating .gitignore. Never exposes private keys to the LLM prompt window.',
+        'Generates hybrid keypairs and saves secrets to a plaintext local file (requests POSIX mode 0600) (.env.pqc) inside workspaceRoot while updating .gitignore. Returns public key metadata. Protect the workspace and key file.',
       inputSchema: {
         keyType: z
           .enum(['vault', 'sign', 'archival', 'all'])
@@ -133,22 +134,11 @@ export function createPqcMcpServer(): McpServer {
       },
     },
     async ({ keyType, kemSuite, signatureSuite, archivalSuite, workspaceRoot, outFile }) => {
-      const typesToRun: Array<'vault' | 'sign' | 'archival'> =
-        keyType === 'all' ? ['vault', 'sign', 'archival'] : [keyType];
-
-      const results = [];
-      for (const kt of typesToRun) {
-        const res = await provisionZeroLeakKeyFile({
-          workspaceRoot,
-          outRelativePath: outFile,
-          keyType: kt,
-          kemSuite: kemSuite as KemSuiteId,
-          signatureSuite: signatureSuite as SignatureSuiteId,
-          archivalSuite: archivalSuite as ArchivalSuiteId,
-          rotate: false,
-        });
-        results.push(res);
-      }
+      const results = await provisionKeySet({
+        workspaceRoot: inside(workspaceRoot),
+        outRelativePath: outFile,
+        keyType, kemSuite, signatureSuite, archivalSuite: archivalSuite as ArchivalSuiteId,
+      });
 
       const outputPayload = results.length === 1 ? results[0] : { provisionedKeys: results };
       return {
@@ -162,13 +152,13 @@ export function createPqcMcpServer(): McpServer {
     }
   );
 
-  // 2. Tool: rotate_key (Zero-Private-Key-Leak Key Rotation)
+  // 2. Tool: rotate_key
   server.registerTool(
     'rotate_key',
     {
       title: 'Rotate Post-Quantum Hybrid Keypair Safely on Disk',
       description:
-        'Rotates active vault or signing keys inside .env.pqc (preserving previous key for zero-downtime decryption/verification) with 0600 permissions and zero secret key exposure to the LLM.',
+        'Rotates active vault or signing keys inside .env.pqc (preserving previous key for zero-downtime decryption/verification) with 0600 permissions and public metadata in the response.',
       inputSchema: {
         keyType: z.enum(['vault', 'sign']).default('vault'),
         kemSuite: z
@@ -179,7 +169,7 @@ export function createPqcMcpServer(): McpServer {
             'ml-kem-1024-x25519',
             'ml-kem-1024-p384',
           ])
-          .default('x-wing'),
+          .optional(),
         signatureSuite: z
           .enum([
             'ed25519-ml-dsa-44',
@@ -187,14 +177,14 @@ export function createPqcMcpServer(): McpServer {
             'p256-ml-dsa-65',
             'ed25519-ml-dsa-87',
           ])
-          .default('ed25519-ml-dsa-65'),
+          .optional(),
         workspaceRoot: z.string().default('.'),
         outFile: z.string().default('.env.pqc'),
       },
     },
     async ({ keyType, kemSuite, signatureSuite, workspaceRoot, outFile }) => {
       const rotated = await provisionZeroLeakKeyFile({
-        workspaceRoot,
+        workspaceRoot: inside(workspaceRoot),
         outRelativePath: outFile,
         keyType,
         kemSuite: kemSuite as KemSuiteId,
@@ -241,6 +231,7 @@ export function createPqcMcpServer(): McpServer {
       migrationTimeYearsY,
       crqcHorizonYearsZ,
     }) => {
+      targetPath = inside(targetPath);
       const report = await scanCodebase(targetPath, {
         dataShelfLifeYearsX,
         migrationTimeYearsY,
@@ -255,7 +246,8 @@ export function createPqcMcpServer(): McpServer {
           path.resolve(targetPath),
           writeCbomPath
         );
-        await writeFile(safeOut.resolvedTarget, JSON.stringify(cbom, null, 2) + '\n', 'utf8');
+        if (!safeOut.resolvedTarget.endsWith('.json')) throw new Error('Choose a new .json report path');
+        await writeFile(safeOut.resolvedTarget, JSON.stringify(cbom, null, 2) + '\n', {flag:'wx'});
         savedCbomLocation = safeOut.resolvedTarget;
       }
 
@@ -327,7 +319,7 @@ export function createPqcMcpServer(): McpServer {
       let text = configText ?? '';
       const labelPath = filePath ?? (kind === 'openssh' ? 'sshd_config' : 'nginx.conf');
       if (!text && filePath) {
-        text = await readFile(path.resolve(filePath), 'utf8');
+        text = await readFile(inside(filePath), 'utf8');
       }
       const validation = validateProtocolConfigText(
         text,
@@ -544,7 +536,7 @@ export function createPqcMcpServer(): McpServer {
     {
       title: 'Lookup Post-Quantum Vibe-Coding Implementation Recipe',
       description:
-        'Retrieves copy-paste production recipes for E-Commerce, Fintech, SaaS, AI/RAG, E2EE Chat, Python/FastAPI liboqs backends, Cloud KMS / HSM KeyProvider adapters, or SKILL.md.',
+        'Retrieves illustrative integration recipes for E-Commerce, Fintech, SaaS, AI/RAG, E2EE Chat, Python wire examples, Cloud KMS / HSM KeyProvider adapters, or SKILL.md.',
       inputSchema: {
         topic: z
           .enum([
@@ -644,7 +636,7 @@ export function createPqcMcpServer(): McpServer {
 }
 
 export async function startMcpServer(): Promise<void> {
-  const server = createPqcMcpServer();
+  const server = createPqcMcpServer(process.env.PQC_WORKSPACE_ROOT || process.cwd());
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

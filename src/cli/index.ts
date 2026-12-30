@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { readdir, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { generateCycloneDxCbom } from '../audit/cbom.js';
@@ -8,8 +9,8 @@ import { validateProtocolConfigText } from '../audit/protocol-config.js';
 import { formatTerminalScorecard, scanCodebase } from '../audit/scanner.js';
 import type { ArchivalSuiteId, KemSuiteId, SignatureSuiteId } from '../constants.js';
 import {
-  provisionZeroLeakKeyFile,
-  writeAtomic0600File,
+  provisionKeySet,
+  ensureWorkspaceGitignoreSafety,
 } from '../keys/file-provider.js';
 import { resolvePackageRoot, startMcpServer } from '../mcp/server.js';
 import { generateArchivalKeyPair } from '../sign/archival.js';
@@ -20,23 +21,23 @@ import { verifyWebhookPayload } from '../sign/webhook.js';
 import { pqcStandards } from '../standards/registry.js';
 import { generateEncryptionKeyPair } from '../vault/hybrid-vault.js';
 
-const CLI_VERSION = '1.3.0';
+const CLI_VERSION = '2.0.0';
 
 function printHelp(): void {
   const helpText = `
 PQC-for-Vibe v${CLI_VERSION} — Post-Quantum Security Skill, Multi-Level Hybrid SDK, AST/HNDL Auditor & MCP Server
 
 USAGE:
-  npx pqc-for-vibe <command> [options]
+  npx --no-install pqc-for-vibe <command> [options]
 
 COMMANDS:
   init [--target <dir>] [--force]
       Detects AI coding agent configs (.cursor/rules, .claude/skills, CLAUDE.md, GEMINI.md)
       and installs the PQC-for-Vibe SKILL.md and strict post-quantum IDE rules.
 
-  keygen [--type vault|sign|archival|all] [--suite <id>] [--out <file>] [--json] [--print-secret-stdout]
-      Provisions NIST FIPS 203/204/205 hybrid keypairs safely into .env.pqc (mode 0600) and
-      updates .gitignore, printing ONLY public key & kid to stdout unless --print-secret-stdout is set.
+  keygen [--type vault|sign|archival|all] [--suite <id>] [--out <file>] [--json] [--rotate]
+      Creates new keys in .env.pqc with requested POSIX mode 0600 and
+      updates .gitignore, printing ONLY public key & kid to stdout.
 
   audit [path] [--cbom [file]] [--protocol <config-file>] [--json] [--strict] [--fail-under <0-100>]
       Runs alias-aware TypeScript AST + multi-language structural crypto discovery, Mosca HNDL
@@ -49,14 +50,14 @@ COMMANDS:
       Verifies a PQT1 token, offline .pqlic / PREFIX-Payload.Sig license, or signed webhook.
 
   mcp
-      Starts the hardened Zero-Private-Key-Leak Model Context Protocol (MCP) server over stdio.
+      Starts the local Model Context Protocol (MCP) server over stdio.
 
 EXAMPLES:
-  npx pqc-for-vibe init
-  npx pqc-for-vibe keygen --type all
-  npx pqc-for-vibe audit ./ --cbom cbom.json --strict
-  npx pqc-for-vibe standards --query FIPS-203
-  npx -y pqc-for-vibe mcp
+  npx --no-install pqc-for-vibe init
+  npx --no-install pqc-for-vibe keygen --type all
+  npx --no-install pqc-for-vibe audit ./ --cbom cbom.json --strict
+  npx --no-install pqc-for-vibe standards --query FIPS-203
+  npx --no-install pqc-for-vibe mcp
 `.trim();
   console.log(helpText);
 }
@@ -132,7 +133,7 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
     skipped.push(path.relative(targetDir, destClaudeSkill));
   }
 
-  if (existsSync(path.join(targetDir, '.agents'))) {
+  {
     const destAgentsDir = path.join(targetDir, '.agents', 'skills', 'pqc-for-vibe');
     const destAgentsSkill = path.join(destAgentsDir, 'SKILL.md');
     await mkdir(destAgentsDir, { recursive: true });
@@ -142,8 +143,19 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
     }
   }
 
-  const guardBanner = // pqc-audit-ignore-line
-    '\n\n<!-- PQC-FOR-VIBE-START -->\n## Post-Quantum Security Policy (PQC-for-Vibe)\nAlways follow `.claude/skills/pqc-for-vibe/SKILL.md` and `.cursor/rules/pqc-security.mdc` for all encryption, tokens, webhooks, licenses, and signatures. Never generate RSA, ECDSA, ECDH, RS256/ES256 JWTs, or pre-standard crystals-kyber code; always use `pqc-for-vibe` hybrid NIST FIPS 203/204/205 primitives and zero-leak `.env.pqc` key provisioning.\n<!-- PQC-FOR-VIBE-END -->\n'; // pqc-audit-ignore-line
+  for (const base of ['.agents', '.claude']) {
+    const folder = path.join(targetDir, base, 'skills', 'pqc-for-vibe', 'references');
+    await mkdir(folder, { recursive: true });
+    const source = path.join(pkgRoot, 'references');
+    for (const name of await readdir(source)) {
+      if (!name.endsWith('.md') && name !== 'interop.py') continue;
+      const dest = path.join(folder, name);
+      if (force || !existsSync(dest)) await copyFile(path.join(source, name), dest);
+    }
+  }
+
+  const guardBanner =
+    '\n\n<!-- PQC-FOR-VIBE-START -->\n## PQC-for-Vibe\nUse the local PQC skill for hybrid encryption, signing and migration. Preserve protocols and existing keys. Never paste secrets into prompts.\n<!-- PQC-FOR-VIBE-END -->\n';
 
   for (const [filename, templatePath] of [
     ['CLAUDE.md', srcClaudeMdPath],
@@ -172,9 +184,9 @@ async function runInitCommand(flags: Map<string, string | boolean>): Promise<num
     console.log(`  [=] Kept existing: ${item} (pass --force to overwrite)`);
   }
   console.log('\nNext steps:');
-  console.log('  1. npm install pqc-for-vibe');
-  console.log('  2. npx pqc-for-vibe keygen --type all');
-  console.log('  3. npx pqc-for-vibe audit ./ --cbom cbom.json');
+  console.log('  1. Check the local package with npm ls pqc-for-vibe');
+  console.log('  2. For new projects only, run npx --no-install pqc-for-vibe keygen --type all');
+  console.log('  3. npx --no-install pqc-for-vibe audit ./ --cbom cbom.json');
   return 0;
 }
 
@@ -185,21 +197,19 @@ async function runKeygenCommand(flags: Map<string, string | boolean>): Promise<n
     return 1;
   }
 
+  if (flags.has('suite') && typeof flags.get('suite') !== 'string') throw new Error('--suite requires a value');
   const suiteArg = typeof flags.get('suite') === 'string' ? String(flags.get('suite')) : undefined;
-  const printSecretStdout = flags.get('print-secret-stdout') === true;
   const outArg = flags.get('out');
   const wantJson = flags.get('json') === true;
   const rotate = flags.get('rotate') === true;
 
-  // Explicit --out <file> or --print-secret-stdout workflow
-  if (typeof outArg === 'string' || printSecretStdout) {
+  if (flags.has('print-secret-stdout')) throw new Error('Secret output to stdout is disabled');
+  if (flags.has('out') && typeof outArg !== 'string') throw new Error('--out requires a path');
+  if (typeFlag === 'all' && suiteArg) throw new Error('Choose a specific key type with --suite');
+  if (rotate && (typeFlag === 'archival' || typeFlag === 'all')) throw new Error('Rotate vault or sign separately');
+  if (typeof outArg === 'string' && wantJson) {
+    if (rotate) throw new Error('JSON exports cannot be rotated. Use an env keyring instead.');
     const jsonOutput: Record<string, unknown> = {};
-    const envLines: string[] = [
-      '# Generated by PQC-for-Vibe (NIST FIPS 203 / 204 / 205 Hybrid Mode)',
-      '# WARNING: NEVER expose *_SECRET_KEY variables via NEXT_PUBLIC_, VITE_, or EXPO_PUBLIC_!',
-      '',
-    ];
-
     if (typeFlag === 'vault' || typeFlag === 'all') {
       const kp = generateEncryptionKeyPair({
         suite: (suiteArg as KemSuiteId | undefined) ?? 'x-wing',
@@ -213,10 +223,6 @@ async function runKeygenCommand(flags: Map<string, string | boolean>): Promise<n
         prefixedPublicKey: kp.prefixedPublicKey,
         secretKey: kp.secretKeyBase64Url,
       };
-      envLines.push(`# Hybrid Encryption Vault (${kp.suite} | Level ${kp.nistLevel} | kid=${kp.kidHex})`);
-      envLines.push(`PQC_VAULT_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
-      envLines.push(`PQC_VAULT_SECRET_KEY="${kp.secretKeyBase64Url}"`);
-      envLines.push('');
       kp.secretKey.fill(0);
       kp.secretKeyHandle.zeroize();
     }
@@ -234,10 +240,6 @@ async function runKeygenCommand(flags: Map<string, string | boolean>): Promise<n
         prefixedPublicKey: kp.prefixedPublicKey,
         secretSeed: kp.seedBase64Url,
       };
-      envLines.push(`# Hybrid Digital Signatures (${kp.suite} | Level ${kp.nistLevel} | kid=${kp.kidHex})`);
-      envLines.push(`PQC_SIGNING_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
-      envLines.push(`PQC_SIGNING_SECRET_KEY="${kp.seedBase64Url}"`);
-      envLines.push('');
       kp.secretKey.fill(0);
       kp.seed.fill(0);
       kp.secretKeyHandle.zeroize();
@@ -256,64 +258,43 @@ async function runKeygenCommand(flags: Map<string, string | boolean>): Promise<n
         prefixedPublicKey: kp.prefixedPublicKey,
         secretKey: kp.secretKeyBase64Url,
       };
-      envLines.push(`# 30-Year Archival Signatures (${kp.suite} | Level ${kp.nistLevel} | kid=${kp.kidHex})`);
-      envLines.push(`PQC_ARCHIVAL_PUBLIC_KEY="${kp.publicKeyBase64Url}"`);
-      envLines.push(`PQC_ARCHIVAL_SECRET_KEY="${kp.secretKeyBase64Url}"`);
-      envLines.push('');
       kp.secretKey.fill(0);
       kp.secretKeyHandle.zeroize();
     }
 
-    const rendered = wantJson ? JSON.stringify(jsonOutput, null, 2) : envLines.join('\n');
-
-    if (typeof outArg === 'string') {
-      const outPath = path.resolve(outArg);
-      await writeAtomic0600File(outPath, rendered + '\n');
-      console.log(`Hybrid PQC keys written to ${outPath} (permissions: 0600)`);
-      return 0;
-    }
-
-    console.log(rendered);
+    const outPath = path.resolve(outArg);
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await ensureWorkspaceGitignoreSafety(path.dirname(outPath), path.basename(outPath));
+    await writeFile(outPath, JSON.stringify(jsonOutput, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    console.log(`Hybrid PQC keys written to ${outPath}`);
     return 0;
   }
 
-  // Default Hardened Zero-Leak Mode: save secrets directly to .env.pqc (0600) + .gitignore, print ONLY public metadata!
-  const workspaceDir =
-    typeof flags.get('target') === 'string'
-      ? path.resolve(String(flags.get('target')))
-      : process.cwd();
+  const workspaceDir = typeof outArg === 'string' ? path.dirname(path.resolve(outArg))
+    : typeof flags.get('target') === 'string' ? path.resolve(String(flags.get('target'))) : process.cwd();
 
-  const typesToProvision: Array<'vault' | 'sign' | 'archival'> =
-    typeFlag === 'all'
-      ? ['vault', 'sign', 'archival']
-      : [typeFlag as 'vault' | 'sign' | 'archival'];
-
-  const results = [];
-  for (const kt of typesToProvision) {
-    const res = await provisionZeroLeakKeyFile({
-      workspaceRoot: workspaceDir,
-      outRelativePath: '.env.pqc',
-      keyType: kt,
-      ...(kt === 'vault' && suiteArg ? { kemSuite: suiteArg as KemSuiteId } : {}),
-      ...(kt === 'sign' && suiteArg ? { signatureSuite: suiteArg as SignatureSuiteId } : {}),
-      ...(kt === 'archival' && suiteArg ? { archivalSuite: suiteArg as ArchivalSuiteId } : {}),
-      rotate,
-    });
-    results.push(res);
-  }
+  const results = await provisionKeySet({
+    workspaceRoot: workspaceDir,
+    outRelativePath: typeof outArg === 'string' ? path.basename(outArg) : '.env.pqc',
+    keyType: typeFlag as 'vault' | 'sign' | 'archival' | 'all',
+    kemSuite: suiteArg as KemSuiteId | undefined,
+    signatureSuite: suiteArg as SignatureSuiteId | undefined,
+    archivalSuite: suiteArg as ArchivalSuiteId | undefined,
+    rotate,
+  });
 
   if (wantJson) {
     console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
   } else {
     console.log(
-      'PQC-for-Vibe Zero-Leak Key Provisioning Complete (secrets saved with mode 0600, omitted from stdout):'
+      'Key provisioning complete (requested POSIX mode 0600, verify Windows ACLs separately)'
     );
     for (const r of results) {
       console.log(`  [${r.suite} | NIST Level ${r.nistLevel}]`);
       console.log(`    kid             : ${r.kid}`);
       console.log(`    publicKey       : ${r.publicKey}`);
       console.log(`    secretSavedTo   : ${r.secretKeySavedTo} (${r.secretEnvVarName}, mode ${r.filePermissions})`);
-      console.log(`    gitignoreSafe   : ${r.gitignoreUpdated ? 'updated .gitignore' : 'already protected'}`);
+      console.log(`    gitignoreRules  : ${r.gitignoreUpdated ? 'updated .gitignore' : 'already listed'}`);
     }
   }
   return 0;
@@ -345,7 +326,7 @@ async function runAuditCommand(
         console.log('\nRecommended Configuration:\n' + report.remediationConfigSnippet);
       }
     }
-    return report?.pqcReady === false && flags.get('strict') === true ? 1 : 0;
+    return !report || (!report.pqcReady && flags.get('strict') === true) ? 1 : 0;
   }
 
   const targetPath = positional[1] ?? '.';
@@ -359,7 +340,8 @@ async function runAuditCommand(
       path.basename(report.scannedPath) || 'workspace',
       CLI_VERSION
     );
-    await writeFile(cbomPath, JSON.stringify(cbomDoc, null, 2) + '\n', 'utf8');
+    if (!cbomPath.endsWith('.json')) throw new Error('Choose a new .json report path');
+    await writeFile(cbomPath, JSON.stringify(cbomDoc, null, 2) + '\n', {flag: 'wx'});
     if (flags.get('json') !== true) {
       console.log(`CycloneDX v1.6 CBOM exported to: ${cbomPath}\n`);
     }
@@ -375,13 +357,13 @@ async function runAuditCommand(
   const failUnderRaw = flags.get('fail-under');
   const failUnder = typeof failUnderRaw === 'string' ? Number(failUnderRaw) : undefined;
 
-  if (strict && report.vulnerabilities.length > 0) {
+  if (strict && (!report.filesScanned || report.skipped.unreadable || report.skipped.oversized ||
+    report.vulnerabilities.length > 0 || report.protocolReports.some(r => !r.pqcReady))) {
     return 1;
   }
   if (
     failUnder !== undefined &&
-    !Number.isNaN(failUnder) &&
-    report.quantumReadinessScore < failUnder
+    (!Number.isFinite(failUnder) || report.quantumReadinessScore === null || report.quantumReadinessScore < failUnder)
   ) {
     return 1;
   }
@@ -505,11 +487,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
 const isDirectExecution =
   process.argv[1] !== undefined &&
-  (process.argv[1].endsWith('cli.js') ||
-    process.argv[1].endsWith('cli\\index.ts') ||
-    process.argv[1].endsWith('cli/index.ts') ||
-    process.argv[1].includes('pqc-for-vibe') ||
-    process.argv[1].includes('pqc-audit'));
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectExecution) {
   runCli().then((code) => {

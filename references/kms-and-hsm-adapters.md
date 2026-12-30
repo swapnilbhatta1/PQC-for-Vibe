@@ -1,22 +1,8 @@
 # Enterprise Cloud KMS, HashiCorp Vault & PKCS#11 HSM `KeyProvider` Adapters
 
-`pqc-for-vibe` deliberately ships **zero** heavy cloud SDK dependencies (`@aws-sdk/*`, `@google-cloud/*`, `node-vault`, `pkcs11js`) so the core package stays tiny and runs identically in Browsers, Cloudflare Workers, Deno, Vercel Edge, and Node.js.
+These are untested adapter sketches. They require a configured provider SDK, identity, permissions, key lifecycle and integration tests. The PKCS#11 bridge is an interface to implement with your vendor. No cloud service, HSM functionality or certification is bundled with this package.
 
-Enterprise teams can wrap `KeyProvider` (or envelope KEK wrapping) around any cloud KMS or hardware HSM in ~60 lines of TypeScript using the copy-paste adapters below.
-
----
-
-## Architecture: KMS-Wrapped PQC Master Seed Hierarchy
-
-Most cloud KMS APIs today expose hardware-backed `AES-256-GCM` symmetric key wrapping (`Encrypt` / `Decrypt`) and are rolling out native FIPS 203/204 endpoints (`ML-DSA-65`, `ML-KEM-768`). Two clean patterns work today:
-
-1. **KMS-Wrapped Hybrid Seed Envelope (Universal across AWS KMS, GCP KMS, Azure Key Vault, Vault Transit)**:
-   - Store the 32-byte X-Wing seed or 64-byte Hybrid Signing seed encrypted by a non-exportable FIPS 140-3 Level 3 KMS Customer Master Key (CMK).
-   - Unwrap into a short-lived in-memory `SecretKeyHandle` inside an isolated worker enclave, cache with TTL, and `.zeroize()` on rotation or shutdown.
-2. **Direct Native KMS PQC Signing Delegation (AWS KMS / GCP KMS ML-DSA Endpoints)**:
-   - Implement `KeyProvider.signWithActiveKey()` by delegating the PQ half directly to KMS `SignCommand` (`ML_DSA_65`) while pairing with classical `Ed25519` / `ECDSA_SHA_256` for strict hybrid defense-in-depth.
-
----
+With wrapped keys, plaintext seed material reaches the application process. Protect that process, check suite and key ID on restoration, and limit retention. For hardware operations, confirm the device supports the exact transcript, context and output encodings your callers use.
 
 ## 1. AWS KMS Adapter (`@aws-sdk/client-kms` in your application repo)
 
@@ -115,6 +101,7 @@ export class AwsKmsPqcKeyProvider {
             status: rec.status === 'active' ? 'active' : 'verify_only',
           });
           zeroize(kp.secretKey, kp.seed);
+          kp.secretKeyHandle.zeroize();
         }
       } finally {
         zeroize(secretBytes);

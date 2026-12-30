@@ -1,7 +1,7 @@
 import { pqcLicense, pqcSign, pqcVault } from '../src/index.js';
 
 async function main(): Promise<void> {
-  console.log('=== E-Commerce Customer PII Vault & Unforgeable QR Warranty Demo ===\n');
+  console.log('=== E-Commerce Customer PII Vault & Offline Warranty Demo ===\n');
 
   // 1. Key provisioning (initial v1 vault key + rotated v2 vault key + warranty signing key)
   const vaultKeysV1 = pqcVault.generateKeyPair();
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     console.log(`Row-Copy Attack Blocked : ${(err as Error).message}\n`);
   }
 
-  // 5. Issue offline-verifiable QR digital warranty invoice
+  // 5. Issue offline-verifiable digital warranty invoice
   const warranty = pqcLicense.generate(
     {
       prefix: 'WARRANTY',
@@ -68,12 +68,12 @@ async function main(): Promise<void> {
         serialNumber: 'SN-OLED32-99481A',
       },
     },
-    warrantySigningKeys.seedBase64Url
+    warrantySigningKeys.secretKeyHandle
   );
 
-  console.log(`QR Warranty URI length : ${warranty.qrPayload.length} chars`);
+  console.log(`Warranty file length : ${warranty.certificatePem.length} chars`);
   const verifiedClaim = pqcLicense.verify(
-    warranty.qrPayload,
+    warranty.certificatePem,
     warrantySigningKeys.publicKeyBase64Url,
     {
       expectedPrefix: 'WARRANTY',

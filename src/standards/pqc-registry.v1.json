@@ -1,6 +1,6 @@
 {
   "registryVersion": "1.0.0",
-  "lastUpdated": "2026-12-25",
+  "lastUpdated": "2026-12-31",
   "standards": [
     {
       "id": "FIPS-203",
@@ -138,19 +138,19 @@
       "id": "NIST-IR-8547",
       "title": "Transition to Post-Quantum Cryptography Standards",
       "authority": "NIST",
-      "status": "deprecated_2030",
-      "publishedDate": "2024-11-12",
+      "status": "finalized",
+      "publishedDate": "2026-10-27",
       "securityCategories": [0],
       "parameterSets": [],
       "implementationStatusInRepo": "supported_default",
-      "notes": "Establishes the official U.S. federal and industry migration schedule: 112-bit and classical Shor-vulnerable public-key algorithms (RSA-2048/3072, ECDSA P-256/P-384, Ed25519 standalone, ECDH X25519/P-256 standalone, DH, DSA) are deprecated after 2030 and disallowed after 2035."
+      "notes": "Under NIST standards and guidelines, quantum-vulnerable public-key cryptography is deprecated after 2030 and disallowed after 2035. Some federal systems have earlier deadlines. See https://doi.org/10.6028/NIST.IR.8547"
     },
     {
       "id": "NIST-SP-800-227",
       "title": "Recommendations for Key-Encapsulation Mechanisms",
       "authority": "NIST",
       "status": "finalized",
-      "publishedDate": "2025-09-01",
+      "publishedDate": "2025-09-18",
       "securityCategories": [1, 3, 5],
       "parameterSets": [],
       "implementationStatusInRepo": "supported_default",
@@ -165,7 +165,7 @@
       "securityCategories": [5],
       "parameterSets": [],
       "implementationStatusInRepo": "supported_opt_in",
-      "notes": "Mandates NIST Category 5 post-quantum parameters (ML-KEM-1024, ML-DSA-87), AES-256, and SHA-384/SHA-512 for national security systems. Enforced via CNSA_2_0_CRYPTO_POLICY and suites ml-kem-1024-p384 / ed25519-ml-dsa-87."
+      "notes": "The SDK offers an illustrative Level 5 policy preset. It does not establish CNSA compliance."
     },
     {
       "id": "IETF-XWING",

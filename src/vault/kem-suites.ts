@@ -43,7 +43,7 @@ const LABEL_MLKEM512_X25519 = encodeUtf8('MLKEM512-X25519');
 const LABEL_MLKEM1024_X25519 = encodeUtf8('MLKEM1024-X25519');
 
 /**
- * CFRG concrete hybrid KEM combiner for ML-KEM-512 + X25519 (NIST Level 1):
+ * Project-specific hybrid KEM combiner for ML-KEM-512 + X25519 (NIST Level 1):
  * `SHA3-256(ss_pq || ss_cl || epk_cl || pk_cl || "MLKEM512-X25519")`
  */
 export const ml_kem512_x25519: KEM = combineKEMS(
@@ -57,7 +57,7 @@ export const ml_kem512_x25519: KEM = combineKEMS(
 );
 
 /**
- * CFRG concrete hybrid KEM combiner for ML-KEM-1024 + X25519 (NIST Level 5):
+ * Project-specific hybrid KEM combiner for ML-KEM-1024 + X25519 (NIST Level 5):
  * `SHA3-256(ss_pq || ss_cl || epk_cl || pk_cl || "MLKEM1024-X25519")`
  */
 export const ml_kem1024_x25519: KEM = combineKEMS(

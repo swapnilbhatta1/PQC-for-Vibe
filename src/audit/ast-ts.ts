@@ -134,7 +134,7 @@ export function analyzeTypeScriptWithAst(
     const lineNum = pos.line + 1;
     const colNum = pos.character + 1;
     const rawLine = lines[pos.line] ?? '';
-    if (rawLine.includes('pqc-audit-ignore-line')) {
+    if (/(?:\/\/|#|\/\*)\s*pqc-audit-ignore-line\b/.test(rawLine)) {
       return;
     }
     const key = `${rule.id}:${lineNum}:${colNum}`;
@@ -146,13 +146,22 @@ export function analyzeTypeScriptWithAst(
       rule,
       line: lineNum,
       column: colNum,
-      matchedSnippet: rawLine.trim().slice(0, 160),
+      matchedSnippet: '[source redacted]',
       ...(primitiveOverride !== undefined ? { primitiveOverride } : {}),
     });
   }
 
+  // Only resolve preceding, block-local const strings. Never execute source.
+  const literals = new WeakMap<tsTypes.Node, Map<string, string | null>>();
   function getStringLiteralValue(node: tsTypes.Node | undefined): string | null {
     if (!node) return null;
+    if (ts!.isIdentifier(node)) {
+      for (let scope: tsTypes.Node | undefined = node.parent; scope; scope = scope.parent) {
+        const table = literals.get(scope);
+        if (table?.has(node.text)) return table.get(node.text) ?? null;
+      }
+    }
+    if (ts!.isParenthesizedExpression(node) || ts!.isAsExpression(node)) return getStringLiteralValue(node.expression);
     if (ts!.isStringLiteral(node) || ts!.isNoSubstitutionTemplateLiteral(node)) {
       return node.text;
     }
@@ -173,6 +182,11 @@ export function analyzeTypeScriptWithAst(
 
   function inspectAlgPropertyObject(obj: tsTypes.ObjectLiteralExpression): void {
     for (const prop of obj.properties) {
+      if (ts!.isShorthandPropertyAssignment(prop) && ['alg', 'algorithm'].includes(prop.name.text)) {
+        const value = getStringLiteralValue(prop.name);
+        if (value?.toLowerCase() === 'none') record(getRule('PQC-CRIT-004'), prop);
+        else if (value && CLASSICAL_JWT_ALGS.has(value)) record(getRule('PQC-HIGH-002'), prop);
+      }
       if (!ts!.isPropertyAssignment(prop)) continue;
       const propName =
         ts!.isIdentifier(prop.name) || ts!.isStringLiteral(prop.name) ? prop.name.text : '';
@@ -258,6 +272,13 @@ export function analyzeTypeScriptWithAst(
   }
 
   function visit(node: tsTypes.Node): void {
+    if (ts!.isVariableDeclaration(node) && ts!.isIdentifier(node.name)) {
+      const scope = node.parent.parent?.parent ?? sf;
+      const table = literals.get(scope) ?? new Map<string, string | null>();
+      const value = node.parent.flags & ts!.NodeFlags.Const ? getStringLiteralValue(node.initializer) : null;
+      table.set(node.name.text, value);
+      literals.set(scope, table);
+    }
     // 1. Track ES Imports & Aliases
     if (ts!.isImportDeclaration(node)) {
       const modName = getStringLiteralValue(node.moduleSpecifier);
@@ -345,6 +366,18 @@ export function analyzeTypeScriptWithAst(
       inspectAlgPropertyObject(node);
     }
 
+    if (ts!.isCallExpression(node) || ts!.isNewExpression(node)) {
+      const expr = node.expression;
+      const base = ts!.isCallExpression(node) && ts!.isPropertyAccessExpression(expr)
+        ? expr.expression : expr;
+      const alias = ts!.isIdentifier(base) ? symbolTable.get(base.text) : undefined;
+      if ((alias?.mod === 'ethers' && alias.exported === 'Wallet') ||
+          /^(?:ethers\.)?Wallet$/.test(base.getText(sf)) &&
+          (ts!.isNewExpression(node) || /\.(?:createRandom|fromPhrase|fromEncryptedJson)$/.test(expr.getText(sf)))) {
+        record(getRule('PQC-HIGH-006'), node, 'signature');
+      }
+    }
+
     // 6. New Expressions (e.g., new NodeRSA(), new jose.SignJWT())
     if (ts!.isNewExpression(node)) {
       if (ts!.isIdentifier(node.expression)) {
@@ -391,6 +424,8 @@ export function analyzeTypeScriptWithAst(
           record(getRule('PQC-CRIT-003'), node);
         }
       }
+
+      if (resolvedFnName === 'createECDH') record(getRule('PQC-HIGH-001'), node, 'key-agree');
 
       // 7b. Node crypto.generateKeyPair / generateKeyPairSync (including aliased imports!)
       if (

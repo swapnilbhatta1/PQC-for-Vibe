@@ -1,4 +1,3 @@
-// pqc-audit-ignore-file
 /**
  * Multi-Language Quantum-Vulnerability & Vibe-Coding Crypto Ruleset.
  *
@@ -62,6 +61,8 @@ const CODE_EXTENSIONS = [
   '.kt',
   '.php',
   '.dart',
+  '.cs',
+  '.swift',
 ] as const;
 
 const JS_TS_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'] as const;
@@ -90,7 +91,7 @@ export const AUDIT_RULES: readonly AuditRule[] = [
     description:
       'Raw PEM private key embedded directly in source or config file. Immediate full compromise risk.',
     replacementSnippet: `// Generate hybrid keys outside source control via CLI:
-// npx pqc-for-vibe keygen --type sign
+// For a new project only, use npx --no-install pqc-for-vibe keygen --type sign
 const secretKey = process.env.PQC_SIGNING_SECRET_KEY!;`,
   },
   {
@@ -143,7 +144,7 @@ const secureNonce = toBase64Url(randomBytes(32));`,
     description:
       'Accepting "alg": "none" allows attackers to forge arbitrary admin session tokens without any signature.',
     replacementSnippet: `import { pqcToken } from 'pqc-for-vibe';
-const token = pqcToken.issue({ sub: userId, role: 'user' }, process.env.PQC_SIGNING_SECRET_KEY!);
+const token = pqcToken.issue({ sub: userId, role: 'user' }, signingKeys.secretKeyHandle);
 const claims = pqcToken.verify(token, process.env.PQC_SIGNING_PUBLIC_KEY!);`,
   },
   {
@@ -218,9 +219,9 @@ const derived = await pqcPassphraseVault.deriveKeys(userPassphrase);`,
     oid: '1.2.840.113549.1.1.1',
     extensions: JS_TS_EXTENSIONS,
     pattern:
-      /\b(?:generateKeyPair|generateKeyPairSync)\s*\(\s*["'](?:rsa|rsa-pss|ec|dsa|dh)["']|subtle\.generateKey\s*\(\s*\{\s*name\s*:\s*["'](?:RSA-OAEP|RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA|ECDH)["']/,
+      /\bcreateECDH\s*\(|\b(?:generateKeyPair|generateKeyPairSync)\s*\(\s*["'](?:rsa|rsa-pss|ec|dsa|dh)["']|subtle\.generateKey\s*\(\s*\{\s*name\s*:\s*["'](?:RSA-OAEP|RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA|ECDH)["']/,
     description:
-      'Classical RSA, ECDSA, ECDH, DSA, and DH rely on integer factorization or discrete logarithms, which are broken in polynomial time by Shor’s quantum algorithm (deprecated by 2030 under NIST IR 8547).',
+      'Classical RSA, ECDSA, ECDH, DSA, and DH rely on integer factorization or discrete logarithms, which are broken in polynomial time by Shor’s quantum algorithm (deprecated after 2030 under NIST IR 8547).',
     replacementSnippet: `import { pqcVault, pqcSign } from 'pqc-for-vibe';
 const encryptionKeys = pqcVault.generateKeyPair(); // X-Wing (ML-KEM-768 + X25519)
 const signingKeys = pqcSign.generateKeyPair();     // Hybrid Ed25519 + ML-DSA-65`,
@@ -240,7 +241,7 @@ const signingKeys = pqcSign.generateKeyPair();     // Hybrid Ed25519 + ML-DSA-65
     description:
       'RS256/ES256/PS256 JWTs use classical RSA or P-256 ECDSA signatures vulnerable to quantum forgery on long-lived tokens, OAuth OIDC roots, and license keys.',
     replacementSnippet: `import { pqcToken } from 'pqc-for-vibe';
-const token = pqcToken.issue({ sub: user.id, tier: 'pro' }, signingKeys.secretKey, {
+const token = pqcToken.issue({ sub: user.id, tier: 'pro' }, signingKeys.secretKeyHandle, {
   expiresIn: '1h',
   issuer: 'https://api.example.com',
 });`,
@@ -265,20 +266,33 @@ const cipher = await pqcVault.encrypt(secretPayload, recipientPublicKey);`,
   },
   {
     id: 'PQC-HIGH-004',
-    title: 'Quantum-Vulnerable Python / Go / Rust / Java / PHP / Dart RSA or ECC Primitive',
+    title: 'Quantum-Vulnerable Cross-language RSA or ECC primitive',
     severity: 'high',
     algorithmFamily: 'Cross-Lang-RSA-ECC',
     primitive: 'pke',
     classicalSecurityBits: 128,
     nistQuantumSecurityCategory: 0,
     migrationStatus: 'migrate-by-2030-nist-ir-8547',
-    extensions: ['.py', '.go', '.rs', '.java', '.kt', '.php', '.dart'],
+    extensions: ['.py', '.go', '.rs', '.java', '.kt', '.php', '.dart', '.cs', '.swift'],
     pattern:
       /\b(?:rsa\.generate_private_key|rsa\.newkeys|Crypto\.PublicKey\.RSA|ec\.SECP(?:256R1|256K1|384R1)|rsa\.GenerateKey|ecdsa\.GenerateKey|elliptic\.P(?:224|256|384|521)|RsaPrivateKey::new|p256::ecdsa|k256::ecdsa|KeyPairGenerator\.getInstance\s*\(\s*["'](?:RSA|EC|DSA|DH)["']|KeyAgreement\.getInstance\s*\(\s*["'](?:ECDH|DH)["']|OPENSSL_KEYTYPE_(?:RSA|EC|DSA|DH)\b|RSAPrivateKey\b|ECPrivateKey\b)/,
     description:
-      'Backend RSA or elliptic-curve public-key cryptography detected without NIST FIPS 203/204/205 hybridization.',
-    replacementSnippet: `# See references/python-recipes.md for drop-in liboqs + cryptography X-Wing & ML-DSA-65 hybrid recipes:
-# kem = oqs.KeyEncapsulation("ML-KEM-768")`,
+      'Review RSA or elliptic-curve code for standalone use. Confirm the surrounding protocol before migrating.',
+    replacementSnippet: `# See references/python-recipes.md for tested X-Wing and signature examples using cryptography.`,
+  },
+  {
+    id: 'PQC-HIGH-006',
+    title: 'Classical Ethereum wallet signature',
+    severity: 'high',
+    algorithmFamily: 'secp256k1',
+    primitive: 'signature',
+    classicalSecurityBits: 128,
+    nistQuantumSecurityCategory: 0,
+    migrationStatus: 'migrate-by-2030-nist-ir-8547',
+    extensions: JS_TS_EXTENSIONS,
+    pattern: /\b(?:new\s+(?:ethers\.)?Wallet\s*\(|Wallet\.(?:createRandom|fromPhrase|fromEncryptedJson)\s*\()/,
+    description: 'Wallet signing is constrained by the chain protocol. Check support before planning migration.',
+    replacementSnippet: 'Inventory wallet lifetime and the chain migration plan. Preserve protocol compatibility.',
   },
   {
     id: 'PQC-HIGH-005',
@@ -295,7 +309,7 @@ const cipher = await pqcVault.encrypt(secretPayload, recipientPublicKey);`,
     description:
       'Pre-standard Round 3 Kyber/Dilithium draft libraries are wire-incompatible with finalized NIST FIPS 203/204, often lack Fujisaki-Okamoto implicit-rejection timing fixes, and suffer from KyberSlash division side-channels.',
     replacementSnippet: `import { pqcVault, pqcSign } from 'pqc-for-vibe';
-// Built on ACVP KAT-verified @noble/post-quantum finalized NIST FIPS 203 (ML-KEM-768) & FIPS 204 (ML-DSA-65)`,
+// Built on @noble/post-quantum finalized NIST FIPS 203 (ML-KEM-768) & FIPS 204 (ML-DSA-65)`,
   },
 
   // =========================================================================
@@ -303,7 +317,7 @@ const cipher = await pqcVault.encrypt(secretPayload, recipientPublicKey);`,
   // =========================================================================
   {
     id: 'PQC-SAFE-001',
-    title: 'NIST FIPS 203 Hybrid X-Wing KEM (ML-KEM-768 + X25519)',
+    title: 'X-Wing hybrid KEM (ML-KEM-768 + X25519)',
     severity: 'safe',
     algorithmFamily: 'X-Wing (ML-KEM-768 + X25519)',
     primitive: 'kem',
@@ -318,7 +332,7 @@ const cipher = await pqcVault.encrypt(secretPayload, recipientPublicKey);`,
   },
   {
     id: 'PQC-SAFE-002',
-    title: 'NIST FIPS 204 Hybrid Digital Signature (Ed25519 + ML-DSA-65)',
+    title: 'Hybrid digital signature (Ed25519 + ML-DSA-65)',
     severity: 'safe',
     algorithmFamily: 'Ed25519 + ML-DSA-65',
     primitive: 'signature',

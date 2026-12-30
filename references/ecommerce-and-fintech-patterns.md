@@ -1,6 +1,6 @@
 # E-Commerce, Marketplace & Fintech Post-Quantum Patterns
 
-Copy-paste production recipes for Next.js App Router, Supabase / PostgreSQL, payment & courier webhooks, QR digital warranties, and append-only signed fintech ledgers.
+Illustrative integration recipes for Next.js App Router, Supabase / PostgreSQL, payment & courier webhooks, offline digital warranties, and append-only signed fintech ledgers.
 
 ---
 
@@ -26,25 +26,23 @@ CREATE TABLE customers (
 ```typescript
 import { pqcVault } from 'pqc-for-vibe';
 
-const VAULT_PUBLIC_KEY = process.env.PQC_VAULT_PUBLIC_KEY!;
-const VAULT_SECRET_KEYRING = [
-  process.env.PQC_VAULT_SECRET_KEY!,
-  ...(process.env.PQC_VAULT_OLD_SECRET_KEY ? [process.env.PQC_VAULT_OLD_SECRET_KEY] : []),
-];
+import { FileKeyRingProvider } from 'pqc-for-vibe/node';
+
+const vaultProvider = await FileKeyRingProvider.fromEnvFile('.env.pqc');
 
 export async function sealCustomerPii(
   customerId: string,
   input: { phone: string; shippingAddress: string; nid?: string }
 ) {
   const [phone_pqc, shipping_addr_pqc, nid_pqc] = await Promise.all([
-    pqcVault.encrypt(input.phone, VAULT_PUBLIC_KEY, {
+    pqcVault.encrypt(input.phone, vaultProvider, {
       aadContext: `table:customers|col:phone_pqc|id:${customerId}`,
     }),
-    pqcVault.encrypt(input.shippingAddress, VAULT_PUBLIC_KEY, {
+    pqcVault.encrypt(input.shippingAddress, vaultProvider, {
       aadContext: `table:customers|col:shipping_addr_pqc|id:${customerId}`,
     }),
     input.nid
-      ? pqcVault.encrypt(input.nid, VAULT_PUBLIC_KEY, {
+      ? pqcVault.encrypt(input.nid, vaultProvider, {
           aadContext: `table:customers|col:nid_pqc|id:${customerId}`,
         })
       : Promise.resolve(null),
@@ -65,14 +63,14 @@ export async function unsealCustomerPii(row: {
   nid_pqc: string | null;
 }) {
   const [phone, shippingAddress, nid] = await Promise.all([
-    pqcVault.decryptString(row.phone_pqc, VAULT_SECRET_KEYRING, {
+    pqcVault.decryptString(row.phone_pqc, vaultProvider, {
       aadContext: `table:customers|col:phone_pqc|id:${row.id}`,
     }),
-    pqcVault.decryptString(row.shipping_addr_pqc, VAULT_SECRET_KEYRING, {
+    pqcVault.decryptString(row.shipping_addr_pqc, vaultProvider, {
       aadContext: `table:customers|col:shipping_addr_pqc|id:${row.id}`,
     }),
     row.nid_pqc
-      ? pqcVault.decryptString(row.nid_pqc, VAULT_SECRET_KEYRING, {
+      ? pqcVault.decryptString(row.nid_pqc, vaultProvider, {
           aadContext: `table:customers|col:nid_pqc|id:${row.id}`,
         })
       : Promise.resolve(null),
@@ -86,7 +84,9 @@ export async function unsealCustomerPii(row: {
 
 ## 2. Quantum-Signed Payment, MFS & Courier Webhooks (Next.js App Router)
 
-Replaces weak shared-secret HMACs (where every verifier also holds the secret needed to forge callbacks!) with asymmetric `Ed25519 + ML-DSA-65` dual signatures: only the payment gateway holds `PQC_SIGNING_SECRET_KEY`, while merchant & courier services only hold `PQC_SIGNING_PUBLIC_KEY`.
+For systems that require public verification rather than shared keys, use `Ed25519 + ML-DSA-65` dual signatures: only the payment gateway holds `PQC_SIGNING_SECRET_KEY`, while merchant & courier services only hold `PQC_SIGNING_PUBLIC_KEY`.
+
+These examples assume a provisioned Ed25519/ML-DSA-65 pair and explicitly identify the suite. Use a provider for other suites or rotation.
 
 ### Sender (Payment Gateway / MFS Payout Engine)
 
@@ -95,7 +95,7 @@ import { pqcWebhook } from 'pqc-for-vibe';
 
 export async function dispatchPayoutWebhook(url: string, eventPayload: object) {
   const rawBody = JSON.stringify(eventPayload);
-  const signed = pqcWebhook.signPayload(rawBody, process.env.PQC_SIGNING_SECRET_KEY!);
+  const signed = pqcWebhook.signPayload(rawBody, process.env.PQC_SIGNING_SECRET_KEY!, { suite: 'ed25519-ml-dsa-65' });
 
   const res = await fetch(url, {
     method: 'POST',
@@ -114,12 +114,11 @@ export async function dispatchPayoutWebhook(url: string, eventPayload: object) {
 ```typescript
 import { pqcWebhook } from 'pqc-for-vibe';
 
-// In production multi-instance deployments, back nonce deduplication with Redis SET NX EX 600
-const processedNonces = new Set<string>();
+// For multiple instances use verifyWithStore and an atomic shared store as shown in README.md.
 
 export async function POST(req: Request) {
   // CRITICAL: verify over exact raw request bytes before JSON.parse()
-  const rawBody = await req.text();
+  const rawBody = new Uint8Array(await req.arrayBuffer());
   const headersObj = Object.fromEntries(req.headers.entries());
 
   const isAuthentic = pqcWebhook.verifyPayload(
@@ -128,7 +127,6 @@ export async function POST(req: Request) {
     process.env.PAYMENT_GATEWAY_PQC_PUBLIC_KEY!,
     {
       toleranceSeconds: 300,
-      seenNonces: processedNonces,
     }
   );
 
@@ -138,7 +136,7 @@ export async function POST(req: Request) {
     });
   }
 
-  const event = JSON.parse(rawBody);
+  const event = JSON.parse(new TextDecoder().decode(rawBody));
   // Process verified order/payout idempotently...
   return new Response(JSON.stringify({ received: true, eventId: event.id }), { status: 200 });
 }
@@ -146,7 +144,7 @@ export async function POST(req: Request) {
 
 ---
 
-## 3. Unforgeable E-Commerce Digital Warranty Invoices & Gift Vouchers
+## 3. Signed E-Commerce Digital Warranty Invoices & Gift Vouchers
 
 ```typescript
 import { pqcLicense } from 'pqc-for-vibe';
@@ -155,6 +153,7 @@ import { pqcLicense } from 'pqc-for-vibe';
 export function issueWarrantyCertificate(orderId: string, serialNumber: string, buyerId: string) {
   return pqcLicense.generate(
     {
+      suite: 'ed25519-ml-dsa-65',
       prefix: 'WARRANTY',
       productId: 'macbook-m5-care',
       customerId: buyerId,
@@ -179,7 +178,9 @@ export function verifyServiceCenterClaim(scannedPayload: string, embeddedPublicK
 
 ## 4. Append-Only Hash-Chained + Dual-Signed Fintech Ledger Receipts
 
-Prevents insider database mutation of wallet balances or audit rows by chaining `prevHash` + current transaction fields with `SHA-512` and dual-signing every receipt under `purpose: 'fintech-ledger-v1'`:
+Detects changes to the supplied chain by linking `prevHash` + current transaction fields with `SHA-512` and dual-signing every receipt under `purpose: 'fintech-ledger-v1'`:
+
+Pin a trusted latest sequence and digest independently to detect rollback. Use an unambiguous serialization of ledger fields.
 
 ```typescript
 import { sha512 } from '@noble/hashes/sha2.js';
@@ -202,9 +203,10 @@ export function appendSignedLedgerEntry(
   tx: Omit<LedgerEntry, 'prevEntryHash' | 'entryHash' | 'pqcSignature'>,
   signingSecretKey: string
 ): LedgerEntry {
-  const canonicalRow = `${tx.seq}|${tx.txId}|${tx.fromAccount}|${tx.toAccount}|${tx.amountMinorUnits}|${tx.currency}|${prevEntryHash}`;
+  const canonicalRow = JSON.stringify([tx.seq, tx.txId, tx.fromAccount, tx.toAccount, tx.amountMinorUnits, tx.currency, prevEntryHash]);
   const entryHash = toHex(sha512(encodeUtf8(canonicalRow)));
   const pqcSignature = pqcSign.signBase64Url(entryHash, signingSecretKey, {
+    suite: 'ed25519-ml-dsa-65',
     purpose: 'fintech-ledger-v1',
   });
 
@@ -220,11 +222,12 @@ export function verifyLedgerChain(entries: readonly LedgerEntry[], signingPublic
   let expectedPrevHash = '0'.repeat(128);
   for (const row of entries) {
     if (row.prevEntryHash !== expectedPrevHash) return false;
-    const canonicalRow = `${row.seq}|${row.txId}|${row.fromAccount}|${row.toAccount}|${row.amountMinorUnits}|${row.currency}|${row.prevEntryHash}`;
+    const canonicalRow = JSON.stringify([row.seq, row.txId, row.fromAccount, row.toAccount, row.amountMinorUnits, row.currency, row.prevEntryHash]);
     const recomputedHash = toHex(sha512(encodeUtf8(canonicalRow)));
     if (recomputedHash !== row.entryHash) return false;
     const sigOk = pqcSign.verify(row.pqcSignature, row.entryHash, signingPublicKey, {
-      purpose: 'fintech-ledger-v1',
+      suite: 'ed25519-ml-dsa-65',
+    purpose: 'fintech-ledger-v1',
     });
     if (!sigOk) return false;
     expectedPrevHash = row.entryHash;

@@ -1,7 +1,6 @@
 {
   "schemaVersion": "1.0.0",
   "standardsAuthority": "NIST FIPS 203 / FIPS 204 / FIPS 205 (Finalized August 13, 2024)",
-  "upstreamReference": "https://github.com/usnistgov/ACVP-Server (v1.1.0.38+)",
   "verifiedImplementation": "@noble/post-quantum@0.8.1",
   "mlKem": [
     {
@@ -134,5 +133,6 @@
       "deterministicSigSha256Hex": "02b6c260a5de774f68808c58b6f6d0ceefd060cc6d12b3c7dc60a739aa3f3281",
       "deterministicSigPrefix64Hex": "6b0567078c8c5e7d641e246989038f3daaae3ebe15c908c956f717092d124d55dd441d4183f872735d7c739a89c13ff4650745fdae7d065d38b1b868b4d3ec2b"
     }
-  ]
+  ],
+  "provenance": "Local deterministic regression cases. No upstream attribution."
 }

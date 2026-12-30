@@ -91,7 +91,7 @@ export function classifyFindingHndlRole(params: {
       hndlExposure: 'none_quantum_safe',
       migrationPriority: null,
       estimatedWireSizeDeltaBytes: 0,
-      rationale: 'Standardized NIST FIPS 203/204/205 hybrid or 256-bit quantum-resistant symmetric primitive.',
+      rationale: 'Recognized PQC or symmetric primitive. Review the full protocol separately.',
     };
   }
 
@@ -134,7 +134,7 @@ export function classifyFindingHndlRole(params: {
       migrationPriority: 2,
       estimatedWireSizeDeltaBytes: 3309, // ML-DSA-65 delta (+3,309B; or +7,856B for SLH-DSA archival)
       rationale:
-        'Long-lived trust artifact whose validity window extends into the post-2030 quantum forgery horizon.',
+        'Long-lived trust artifact whose validity window extends into the migration period.',
     };
   }
 
@@ -161,7 +161,7 @@ export function evaluateMoscaTheorem(params: MoscaParameters = {}): MoscaTheorem
   const marginYears = Number((Z - (X + Y)).toFixed(2));
 
   const summary = hndlWindowBreached
-    ? `HNDL Window ACTIVE (X=${X}y + Y=${Y}y = ${X + Y}y > Z=${Z}y): data encrypted with classical RSA/ECDH today remains confidential beyond the quantum threat horizon. Migrate confidentiality vaults to X-Wing / ML-KEM immediately.`
+    ? `HNDL Window ACTIVE (X=${X}y + Y=${Y}y = ${X + Y}y > Z=${Z}y): the requested confidentiality period and migration time exceed the assumed horizon. Migrate confidentiality vaults to X-Wing / ML-KEM immediately.`
     : `Within Mosca safety margin (X=${X}y + Y=${Y}y = ${X + Y}y <= Z=${Z}y, +${marginYears}y buffer): prioritize classical blockers first, then complete NIST IR 8547 migration before 2030.`;
 
   return {

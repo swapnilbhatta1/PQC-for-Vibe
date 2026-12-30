@@ -61,6 +61,8 @@ const SCANNABLE_EXTENSIONS = new Set([
   '.kt',
   '.php',
   '.dart',
+  '.cs',
+  '.swift',
   '.json',
   '.yaml',
   '.yml',
@@ -87,12 +89,12 @@ const IGNORED_FILENAMES = new Set([
   'go.sum',
   'cbom.json',
   'pqc-registry.v1.json',
-  'nist-acvp-kat.json',
+  'local-regression.json',
   'golden-envelopes-v1.json',
 ]);
 
 const JS_TS_EXT_SET = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
-const STRUCTURAL_LANG_EXT_SET = new Set(['.py', '.go', '.rs', '.java', '.kt', '.php', '.dart']);
+const STRUCTURAL_LANG_EXT_SET = new Set(['.py', '.go', '.rs', '.java', '.kt', '.php', '.dart', '.cs', '.swift']);
 
 export interface AuditFinding {
   ruleId: string;
@@ -118,14 +120,15 @@ export interface AuditFinding {
   hndlRationale: string;
 }
 
-export type ReadinessGrade = 'A+' | 'B' | 'C' | 'D' | 'F';
+export type ReadinessGrade = 'N/A' | 'A+' | 'B' | 'C' | 'D' | 'F';
 
 export interface AuditSummaryReport {
   scannedPath: string;
   scannedAtUtc: string;
   filesScanned: number;
   analysisEngine: 'ast+structural+protocol' | 'structural+protocol';
-  quantumReadinessScore: number;
+  quantumReadinessScore: number | null;
+  skipped: { lineDirectives: number; unsupported: number; oversized: number; unreadable: number; ignored: number; binary: number; directories: number };
   grade: ReadinessGrade;
   counts: {
     critical: number;
@@ -237,7 +240,7 @@ function toEnrichedFinding(
     file: normFile,
     line,
     column,
-    matchedSnippet,
+    matchedSnippet: '[source redacted]',
     description: rule.description,
     replacementSnippet: rule.replacementSnippet,
     cryptoRole: hndl.cryptoRole,
@@ -254,15 +257,20 @@ function toEnrichedFinding(
  * 2. Comment-stripped, import-alias-aware structural analysis on Python, Go, Rust, Java, Kotlin, PHP, and Dart.
  * 3. Config/env secret scanning on `.env`, `.json`, `.yaml`, `.toml`.
  */
+function hasIgnoreDirective(text: string): boolean {
+  return /^\s*(?:\/\/|#|\/\*)\s*pqc-audit-ignore-file\b/.test(text);
+}
+
 export function scanSourceText(
   content: string,
   virtualFilePath: string,
   options: { tsCompiler?: typeof tsTypes } = {}
 ): AuditFinding[] {
-  if (content.includes('pqc-audit-ignore-file')) {
+  if (hasIgnoreDirective(content)) {
     return [];
   }
 
+  const contentLines = content.split(/\r?\n/);
   const base = getBasename(virtualFilePath);
   const ext = base.startsWith('.env') ? '.env' : getExtname(base);
 
@@ -276,7 +284,7 @@ export function scanSourceText(
           virtualFilePath,
           m.line,
           m.column,
-          m.matchedSnippet,
+          contentLines[m.line - 1] ?? '',
           m.primitiveOverride
         )
       );
@@ -297,7 +305,7 @@ export function scanSourceText(
         virtualFilePath,
         m.line,
         m.column,
-        m.matchedSnippet,
+        contentLines[m.line - 1] ?? '',
         m.primitiveOverride
       )
     );
@@ -320,7 +328,7 @@ function scanLinesWithRules(
     const line = cleanLines[lineIdx]!;
     const rawLine = rawLines[lineIdx] ?? '';
     const trimmed = line.trim();
-    if (trimmed.length === 0 || rawLine.includes('pqc-audit-ignore-line')) {
+    if (trimmed.length === 0 || /(?:\/\/|#|\/\*)\s*pqc-audit-ignore-line\b/.test(rawLine)) {
       continue;
     }
 
@@ -358,11 +366,14 @@ function scanLinesWithRules(
   return findings;
 }
 
-export function computeQuantumReadinessScore(findings: readonly AuditFinding[]): {
-  score: number;
+export function computeQuantumReadinessScore(
+  findings: readonly AuditFinding[], protocols: readonly ProtocolConfigValidationReport[] = []
+): {
+  score: number | null;
   grade: ReadinessGrade;
 } {
-  let penalty = 0;
+  if (!findings.length && !protocols.length) return { score: null, grade: 'N/A' };
+  let penalty = protocols.filter(p => !p.pqcReady).length * 12;
   for (const f of findings) {
     if (f.severity === 'critical') {
       penalty += 25;
@@ -421,10 +432,12 @@ export async function scanCodebase(
   const rootStat = await fs.stat(resolvedRoot);
   const files: string[] = [];
 
+  const skipped = { lineDirectives: 0, unsupported: 0, oversized: 0, unreadable: 0, ignored: 0, binary: 0, directories: 0 };
+  let filesScanned = 0;
   if (rootStat.isFile()) {
-    if (rootStat.size <= maxFileSizeBytes) {
-      files.push(resolvedRoot);
-    }
+    if (!isScannableFile(resolvedRoot)) skipped.unsupported++;
+    else if (rootStat.size > maxFileSizeBytes) skipped.oversized++;
+    else files.push(resolvedRoot);
   } else {
     async function walk(currentDir: string): Promise<void> {
       const entries = await fs.readdir(currentDir, { withFileTypes: true });
@@ -435,13 +448,14 @@ export async function scanCodebase(
         if (entry.isDirectory()) {
           if (!IGNORED_DIRECTORIES.has(entry.name)) {
             await walk(fullPath);
-          }
+          } else skipped.directories++;
         } else if (entry.isFile() && isScannableFile(fullPath)) {
           const fileStat = await fs.stat(fullPath);
           if (fileStat.size <= maxFileSizeBytes) {
             files.push(fullPath);
-          }
-        }
+          } else skipped.oversized++;
+        } else if (IGNORED_FILENAMES.has(entry.name)) skipped.ignored++;
+        else skipped.unsupported++;
       }
     }
     await walk(resolvedRoot);
@@ -456,11 +470,13 @@ export async function scanCodebase(
     try {
       text = await fs.readFile(filePath, 'utf8');
     } catch {
+      skipped.unreadable++;
       continue;
     }
-    if (text.includes('\u0000') || text.includes('pqc-audit-ignore-file')) {
-      continue;
-    }
+    if (text.includes('\u0000')) { skipped.binary++; continue; }
+    if (hasIgnoreDirective(text)) { skipped.ignored++; continue; }
+    skipped.lineDirectives += text.match(/(?:\/\/|#|\/\*)\s*pqc-audit-ignore-line\b/g)?.length ?? 0;
+    filesScanned++;
     const relPath = computeRelativePath(baseDir, filePath);
 
     // Check TLS / OpenSSH protocol configuration readiness
@@ -491,13 +507,13 @@ export async function scanCodebase(
   const highCount = vulnerabilities.filter((f) => f.severity === 'high').length;
   const safeCount = compliantAssets.length;
 
-  const { score, grade } = computeQuantumReadinessScore(allFindings);
+  const { score, grade } = computeQuantumReadinessScore(allFindings, protocolReports);
   const hndlReport = buildHndlMigrationReport(allFindings, options);
 
   return {
     scannedPath: resolvedRoot,
     scannedAtUtc: new Date().toISOString(),
-    filesScanned: files.length,
+    filesScanned, skipped,
     analysisEngine: hasTypeScriptCompiler()
       ? 'ast+structural+protocol'
       : 'structural+protocol',
@@ -523,7 +539,7 @@ export async function scanCodebase(
 export function formatTerminalScorecard(report: AuditSummaryReport): string {
   const lines: string[] = [];
   const barWidth = 30;
-  const filled = Math.round((report.quantumReadinessScore / 100) * barWidth);
+  const filled = Math.round(((report.quantumReadinessScore ?? 0) / 100) * barWidth);
   const progressBar = `${'#'.repeat(filled)}${'-'.repeat(barWidth - filled)}`;
 
   lines.push('========================================================================');
@@ -532,16 +548,20 @@ export function formatTerminalScorecard(report: AuditSummaryReport): string {
   lines.push(`Target Path      : ${report.scannedPath}`);
   lines.push(`Analysis Engine  : ${report.analysisEngine} (${report.filesScanned} files scanned)`);
   lines.push(
-    `Quantum Score    : ${report.quantumReadinessScore}/100 (Grade: ${report.grade}) [${progressBar}]`
+    report.quantumReadinessScore === null ? 'Assessment: N/A (no recognized cryptographic evidence)' :
+    `Pattern Score    : ${report.quantumReadinessScore}/100 (Grade: ${report.grade}) [${progressBar}]`
   );
   lines.push(
-    `Findings Summary : ${report.counts.critical} Critical | ${report.counts.high} High (Quantum-Vulnerable) | ${report.counts.safe} Quantum-Safe`
+    `Findings Summary : ${report.counts.critical} Critical | ${report.counts.high} High (Quantum-Vulnerable) | ${report.counts.safe} recognized`
   );
+  lines.push(`Skipped: ${JSON.stringify(report.skipped)}`);
+  lines.push('Heuristic scan only. Matches cannot establish cryptographic security or compliance.');
   lines.push(`Mosca HNDL Check : ${report.hndlReport.mosca.summary}`);
   lines.push('------------------------------------------------------------------------');
 
   if (report.vulnerabilities.length === 0) {
-    lines.push('STATUS: PASS - Zero quantum-vulnerable or insecure vibe-crypto patterns found.');
+    lines.push(report.protocolReports.some(p => !p.pqcReady) ? 'STATUS: PROTOCOL ACTION REQUIRED'
+      : report.quantumReadinessScore === null ? 'STATUS: NOT ASSESSED' : 'STATUS: No flagged patterns in scanned files.');
   } else {
     lines.push('PRIORITIZED HNDL MIGRATION PLAN (Priority 1 -> 3):');
     for (const item of report.hndlReport.prioritizedPlan) {
@@ -589,7 +609,7 @@ export function formatTerminalScorecard(report: AuditSummaryReport): string {
   if (report.compliantAssets.length > 0) {
     lines.push('------------------------------------------------------------------------');
     lines.push(
-      `VERIFIED QUANTUM-SAFE ASSETS (${report.compliantAssets.length} detections across codebase):`
+      `RECOGNIZED ALGORITHM PATTERNS (${report.compliantAssets.length} detections across codebase):`
     );
     const grouped = new Map<string, number>();
     for (const asset of report.compliantAssets) {

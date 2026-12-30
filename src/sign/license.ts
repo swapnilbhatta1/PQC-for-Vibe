@@ -57,7 +57,9 @@ export interface LicenseClaims {
 export interface GeneratedLicenseBundle {
   licenseKey: string;
   certificatePem: string;
+  /** @deprecated Legacy URI. Too large for a single QR. Use certificatePem for offline delivery. */
   qrPayload: string;
+  licenseUri: string;
   claims: LicenseClaims;
 }
 
@@ -202,6 +204,7 @@ export function generateLicense(
     licenseKey,
     certificatePem,
     qrPayload,
+    licenseUri: qrPayload,
     claims,
   };
 }

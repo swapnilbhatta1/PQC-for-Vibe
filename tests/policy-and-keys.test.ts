@@ -107,6 +107,15 @@ describe('Phase 1: Downgrade-Resistant CryptoPolicy, SecretKeyHandle, KeyProvide
     ).toThrow(PqcPolicyViolationError);
   });
 
+  it('keeps global revocations and strength requirements across call overrides', () => {
+    const keys = pqcSign.generateKeyPair();
+    const token = pqcToken.issue({demo:true},keys.secretKeyHandle);
+    setGlobalCryptoPolicy({revokedKeyIds:[keys.kidHex]});
+    expect(() => pqcToken.verify(token,keys.publicKey,{policy:{revokedKeyIds:[]}})).toThrow(PqcPolicyViolationError);
+    setGlobalCryptoPolicy({minSecurityLevel:5});
+    expect(() => pqcToken.verify(token,keys.publicKey,{policy:{minSecurityLevel:1}})).toThrow(PqcPolicyViolationError);
+  });
+
   it('redacts SecretKeyHandle across console/util.inspect, JSON.stringify, and String() and enforces zeroize() disposal', async () => {
     const kp = pqcVault.generateKeyPair();
     const handle = kp.secretKeyHandle;
@@ -219,7 +228,7 @@ describe('Phase 1: Downgrade-Resistant CryptoPolicy, SecretKeyHandle, KeyProvide
 
   it('guarantees Zero-Private-Key-Leak in MCP keygen & rotate_key tools, blocks path traversal, and queries PQC standards', async () => {
     const tmpWorkspace = await mkdtemp(path.join(os.tmpdir(), 'pqc-mcp-zeroleak-'));
-    const server = createPqcMcpServer();
+    const server = createPqcMcpServer(tmpWorkspace);
     const client = new Client({ name: 'test-mcp-client', version: '1.3.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 

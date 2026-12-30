@@ -52,6 +52,7 @@ export type WebhookSignatureInput =
 export interface VerifyWebhookOptions {
   toleranceSeconds?: number;
   nowUnixSeconds?: number;
+  /** Optional additional per-application cache. The process cache always applies. */
   seenNonces?: Set<string>;
   policy?: Partial<CryptoPolicy>;
 }
@@ -215,12 +216,29 @@ export function signWebhookPayload(
   };
 }
 
-export function verifyWebhookPayload(
+// Track only verified deliveries. Never evict an unexpired entry to make space.
+const accepted = new Map<string, number>();
+const MAX_LOCAL_NONCES = 50_000;
+let sweepAt = 0;
+
+function claimLocal(key: string, now: number, until: number): boolean {
+  if (now >= sweepAt || accepted.size >= MAX_LOCAL_NONCES) {
+    for (const [id, expiry] of accepted) if (expiry < now) accepted.delete(id);
+    sweepAt = now + 30;
+  }
+  if ((accepted.get(key) ?? -1) >= now || accepted.size >= MAX_LOCAL_NONCES) return false;
+  accepted.set(key, until);
+  return true;
+}
+
+type VerifiedDelivery = { key: string; nonce: string; now: number; until: number };
+
+function authenticateDelivery(
   rawBody: Uint8Array | string,
   signatureOrHeaders: WebhookSignatureInput,
   publicKey: Uint8Array | string,
   options: VerifyWebhookOptions = {}
-): boolean {
+): VerifiedDelivery | false {
   const { pkBytes, suiteSpec } = resolveSigningPublicKeyAndSuite(publicKey);
   const tolerance = options.toleranceSeconds ?? DEFAULT_WEBHOOK_TOLERANCE_SECONDS;
 
@@ -253,7 +271,7 @@ export function verifyWebhookPayload(
       ? Math.floor(options.nowUnixSeconds)
       : Math.floor(Date.now() / 1000);
 
-  if (Math.abs(now - timestamp) > tolerance) {
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(timestamp) || now < 0 || timestamp < 0 || Math.abs(now - timestamp) > tolerance) {
     return false;
   }
 
@@ -272,8 +290,37 @@ export function verifyWebhookPayload(
     return false;
   }
 
-  options.seenNonces?.add(normalizedNonce);
+  return {
+    key: formatKeyId(computeKeyId(pkBytes)) + ':' + normalizedNonce,
+    nonce: normalizedNonce, now, until: Math.ceil(timestamp + tolerance),
+  };
+}
+
+export function verifyWebhookPayload(
+  rawBody: Uint8Array | string,
+  signatureOrHeaders: WebhookSignatureInput,
+  publicKey: Uint8Array | string,
+  options: VerifyWebhookOptions = {}
+): boolean {
+  const delivery = authenticateDelivery(rawBody, signatureOrHeaders, publicKey, options);
+  if (!delivery || !claimLocal(delivery.key, delivery.now, delivery.until)) return false;
+  options.seenNonces?.add(delivery.nonce);
   return true;
+}
+
+/** Atomically insert the key only if absent and keep it for ttlSeconds. Store errors propagate. */
+export type ClaimWebhookNonce = (key: string, ttlSeconds: number) => Promise<boolean>;
+
+export async function verifyWebhookWithStore(
+  body: Uint8Array | string,
+  headers: WebhookSignatureInput,
+  publicKey: Uint8Array | string,
+  claim: ClaimWebhookNonce,
+  options: Omit<VerifyWebhookOptions, 'seenNonces'> = {}
+): Promise<boolean> {
+  const delivery = authenticateDelivery(body, headers, publicKey, options);
+  if (!delivery) return false;
+  return (await claim(delivery.key, delivery.until - delivery.now + 1)) === true;
 }
 
 export function verifyWebhookPayloadOrThrow(
@@ -290,5 +337,6 @@ export function verifyWebhookPayloadOrThrow(
 export const pqcWebhook = {
   signPayload: signWebhookPayload,
   verifyPayload: verifyWebhookPayload,
+  verifyWithStore: verifyWebhookWithStore,
   verifyPayloadOrThrow: verifyWebhookPayloadOrThrow,
 } as const;

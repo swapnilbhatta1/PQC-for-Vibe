@@ -153,7 +153,7 @@ export function analyzeMultiLanguageStructural(
     primitiveOverride?: AuditRule['primitive']
   ): void {
     const rawLine = rawLines[lineIdx] ?? '';
-    if (rawLine.includes('pqc-audit-ignore-line')) {
+    if (/(?:\/\/|#|\/\*)\s*pqc-audit-ignore-line\b/.test(rawLine)) {
       return;
     }
     const key = `${ruleId}:${lineIdx + 1}`;
@@ -165,7 +165,7 @@ export function analyzeMultiLanguageStructural(
       rule: getRule(ruleId),
       line: lineIdx + 1,
       column: Math.max(1, colIdx + 1),
-      matchedSnippet: rawLine.trim().slice(0, 160),
+      matchedSnippet: '[source redacted]',
       ...(primitiveOverride !== undefined ? { primitiveOverride } : {}),
     });
   }
@@ -346,6 +346,11 @@ export function analyzeMultiLanguageStructural(
         }
       }
 
+      if (lowerPath.endsWith('.cs') || lowerPath.endsWith('.swift')) {
+        const native = /\b(?:RSA|ECDsa|ECDiffieHellman)\.Create\s*\(|\b(?:RSA|ECDsa)CryptoServiceProvider\b|\b(?:P256|P384|P521|Curve25519)\.(?:Signing|KeyAgreement)\.PrivateKey\b|\bkSecAttrKeyType(?:RSA|ECSECPrimeRandom)\b/.exec(line);
+        if (native) emit('PQC-HIGH-004', i, native.index,
+          /DiffieHellman|KeyAgreement/.test(native[0]) ? 'key-agree' : /RSA/.test(native[0]) ? 'pke' : 'signature');
+      }
       const crossAsym =
         /\b(?:rsa\.GenerateKey|ecdsa\.GenerateKey|elliptic\.P(?:224|256|384|521)|RsaPrivateKey::new|KeyPairGenerator\.getInstance\s*\(\s*["'](?:RSA|EC|DSA|DH)["']|KeyAgreement\.getInstance\s*\(\s*["'](?:ECDH|DH)["']|OPENSSL_KEYTYPE_(?:RSA|EC|DSA|DH)\b|RSAPrivateKey\b|ECPrivateKey\b)/.exec(
           line

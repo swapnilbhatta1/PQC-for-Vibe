@@ -6,7 +6,7 @@ Thank you for helping make post-quantum cryptography effortless and misuse-resis
 
 Every contribution to `PQC-for-Vibe` is governed by four non-negotiable rules:
 
-1. **Never Roll Your Own Primitives**: We do not accept custom lattice math, custom hash functions, custom elliptic curves, or unstandardized draft algorithms. All asymmetric primitives must come from audited, NIST-standardized implementations (`@noble/post-quantum`, `@noble/curves`, `@noble/hashes`, WebCrypto `crypto.subtle`, or `liboqs` in Python reference recipes).
+1. **Never Roll Your Own Primitives**: We do not accept custom lattice math, custom hash functions, custom elliptic curves, or unstandardized draft algorithms. All asymmetric primitives must come from maintained libraries (`@noble/post-quantum`, `@noble/curves`, `@noble/hashes`, WebCrypto `crypto.subtle`, or `liboqs` in Python reference recipes).
 2. **Mandatory Hybrid Defense-in-Depth**: Every public-key flow must combine a battle-tested classical primitive (`X25519` or `Ed25519`) with a NIST FIPS post-quantum standard (`ML-KEM-768` [FIPS 203], `ML-DSA-65` [FIPS 204], or `SLH-DSA-SHA2-128s` [FIPS 205]). Never add flags that allow single-algorithm downgrade during verification or decapsulation.
 3. **Domain Separation & Contextual AAD**: Every signature scheme must bind an explicit domain-separation context string (`<= 255` bytes) across both classical and post-quantum transcripts. Every AEAD envelope must cryptographically bind the canonical binary header and caller-supplied `aadContext`.
 4. **Uniform Error Semantics**: Decryption and verification failures must never leak timing or padding/decapsulation oracles. Always zeroize ephemeral secret buffers (`DEK`, `KEK`, `sharedSecret`) in `finally` blocks and throw uniform constant-message errors (`PqcAuthenticationError`).
@@ -15,7 +15,7 @@ Every contribution to `PQC-for-Vibe` is governed by four non-negotiable rules:
 
 ### Prerequisites
 
-- Node.js `>= 20.0.0` (tested on Node 20, 22, and 24)
+- Node.js `>= 20.19.0` (tested on Node 20, 22, and 24)
 - npm `>= 10.0.0`
 
 ### Setup & Verification
@@ -23,7 +23,7 @@ Every contribution to `PQC-for-Vibe` is governed by four non-negotiable rules:
 ```bash
 git clone https://github.com/swapnilbhatta1/PQC-for-Vibe.git
 cd PQC-for-Vibe
-npm install
+npm ci
 npm run typecheck
 npm test
 npm run build

@@ -1,4 +1,3 @@
-// pqc-audit-ignore-file
 export type ProtocolConfigKind = 'nginx-tls' | 'openssl-tls' | 'caddy-tls' | 'node-tls' | 'openssh';
 
 export interface ProtocolConfigIssue {
@@ -87,8 +86,11 @@ export function detectProtocolConfigKind(
   }
   if (
     content &&
-    (base.endsWith('.ts') || base.endsWith('.js')) &&
-    /\b(?:ecdhCurve|minVersion\s*:\s*['"]TLSv1)\b/.test(content)
+    /\.[cm]?[jt]sx?$/.test(base) &&
+    content.split(/\r?\n/).some((line) =>
+      !/^\s*(?:\/\/|\/\*|\*)/.test(line) &&
+      /\b(?:ecdhCurve['"]?\s*[:=]\s*['"`]|minVersion['"]?\s*[:=]\s*['"`]TLSv1)/.test(line)
+    )
   ) {
     return 'node-tls';
   }
@@ -140,7 +142,7 @@ export function validateProtocolConfigText(
               severity: 'critical',
               line: idx + 1,
               title: 'Broken SHA-1 / Oakley Group Diffie-Hellman SSH KEX Enabled',
-              matchedDirective: stripped,
+              matchedDirective: '[directive redacted]',
               hndlImpact:
                 'Vulnerable to both classical Logjam/SHA-1 attacks today and retroactive quantum HNDL decryption.',
               recommendedFix: OPENSSH_REMEDIATION_SNIPPET,
@@ -154,7 +156,7 @@ export function validateProtocolConfigText(
             severity: 'high',
             line: idx + 1,
             title: 'Classical-Only OpenSSH Key Exchange (Missing Hybrid ML-KEM / sntrup761)',
-            matchedDirective: stripped,
+            matchedDirective: '[directive redacted]',
             hndlImpact:
               'Recorded SSH sessions using classical curve25519-sha256 or ecdh-sha2-nistp256 are exposed to Harvest-Now, Decrypt-Later (HNDL).',
             recommendedFix: OPENSSH_REMEDIATION_SNIPPET,
@@ -167,7 +169,7 @@ export function validateProtocolConfigText(
               severity: 'medium',
               line: idx + 1,
               title: 'Post-Quantum Hybrid SSH KEX Not Prioritized First',
-              matchedDirective: stripped,
+              matchedDirective: '[directive redacted]',
               hndlImpact:
                 'OpenSSH negotiates the first mutually supported KexAlgorithm; placing classical KEX before mlkem768x25519-sha256 prevents PQ negotiation.',
               recommendedFix: OPENSSH_REMEDIATION_SNIPPET,
@@ -226,7 +228,7 @@ export function validateProtocolConfigText(
           severity: 'critical',
           line: idx + 1,
           title: 'Deprecated TLS 1.0 / TLS 1.1 Protocol Enabled (RFC 8996 Disallowed)',
-          matchedDirective: stripped,
+          matchedDirective: '[directive redacted]',
           hndlImpact:
             'Deprecated TLS 1.0/1.1 lacks modern AEAD cipher guarantees and blocks TLS 1.3 hybrid ML-KEM key exchange.',
           recommendedFix: snippet,
@@ -242,7 +244,7 @@ export function validateProtocolConfigText(
           severity: 'critical',
           line: idx + 1,
           title: 'Non-Forward-Secret Static RSA TLS Key Exchange Enabled',
-          matchedDirective: stripped,
+          matchedDirective: '[directive redacted]',
           hndlImpact:
             'Static RSA lacks forward secrecy and allows total passive decryption of all recorded sessions upon RSA key compromise or quantum factoring.',
           recommendedFix: snippet,
@@ -266,7 +268,7 @@ export function validateProtocolConfigText(
             severity: 'medium',
             line: idx + 1,
             title: `Pre-Standard Kyber Draft TLS Group (${draftGroup}) Configured`,
-            matchedDirective: stripped,
+            matchedDirective: '[directive redacted]',
             hndlImpact:
               'Pre-FIPS 203 X25519Kyber768Draft00 is being removed by Chrome, Cloudflare, and OpenSSL 3.5 in favor of finalized X25519MLKEM768.',
             recommendedFix: snippet,
@@ -280,7 +282,7 @@ export function validateProtocolConfigText(
           severity: 'high',
           line: idx + 1,
           title: 'Classical-Only ECDHE Groups Configured (Missing X25519MLKEM768)',
-          matchedDirective: stripped,
+          matchedDirective: '[directive redacted]',
           hndlImpact:
             'Classical X25519 / P-256 TLS handshakes are exposed to passive Harvest-Now, Decrypt-Later (HNDL) traffic capture.',
           recommendedFix: snippet,
@@ -302,7 +304,7 @@ export function validateProtocolConfigText(
             severity: 'medium',
             line: idx + 1,
             title: 'Classical ECDHE Group Ordered Ahead of Hybrid ML-KEM Group',
-            matchedDirective: stripped,
+            matchedDirective: '[directive redacted]',
             hndlImpact:
               'Placing standalone X25519/P-256 before X25519MLKEM768 causes TLS 1.3 clients offering classical shares first to skip PQ key exchange.',
             recommendedFix: snippet,

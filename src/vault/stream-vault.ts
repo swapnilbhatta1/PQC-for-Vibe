@@ -99,7 +99,7 @@ function extractStreamSeedBytes(item: DecryptionKeyCandidate): Uint8Array {
       bytes.length
     );
   }
-  return bytes.slice();
+  return new Uint8Array(bytes);
 }
 
 function resolveStreamSecretKey(

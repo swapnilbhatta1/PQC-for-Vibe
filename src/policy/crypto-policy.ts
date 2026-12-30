@@ -31,8 +31,8 @@ export const DEFAULT_CRYPTO_POLICY: CryptoPolicy = Object.freeze({
 export const CNSA_2_0_CRYPTO_POLICY: CryptoPolicy = Object.freeze({
   minSecurityLevel: 5,
   requireHybrid: true,
-  allowedKemSuites: ['ml-kem-1024-x25519', 'ml-kem-1024-p384'] as const,
-  allowedSignatureSuites: ['ed25519-ml-dsa-87'] as const,
+  allowedKemSuites: Object.freeze(['ml-kem-1024-p384'] as const),
+  allowedSignatureSuites: Object.freeze(['ed25519-ml-dsa-87'] as const),
 });
 
 let globalActivePolicy: CryptoPolicy | null = null;
@@ -41,6 +41,9 @@ let globalActivePolicy: CryptoPolicy | null = null;
  * Normalizes a partial policy configuration against `DEFAULT_CRYPTO_POLICY` (`minSecurityLevel: 3`, `requireHybrid: true`).
  */
 export function createCryptoPolicy(overrides: Partial<CryptoPolicy> = {}): CryptoPolicy {
+  if (overrides.minSecurityLevel !== undefined && ![1, 2, 3, 5].includes(overrides.minSecurityLevel)) {
+    throw new PqcPolicyViolationError('Invalid minimum security level');
+  }
   return Object.freeze({
     minSecurityLevel: overrides.minSecurityLevel ?? DEFAULT_CRYPTO_POLICY.minSecurityLevel,
     requireHybrid: overrides.requireHybrid ?? DEFAULT_CRYPTO_POLICY.requireHybrid,
@@ -85,10 +88,24 @@ export function getGlobalCryptoPolicy(): CryptoPolicy | null {
 export function resolveEffectivePolicy(
   callSitePolicy?: Partial<CryptoPolicy>
 ): CryptoPolicy | null {
-  if (callSitePolicy !== undefined) {
-    return createCryptoPolicy(callSitePolicy);
+  if (callSitePolicy === undefined) return globalActivePolicy;
+  const base = globalActivePolicy;
+  const local = createCryptoPolicy({...base,...callSitePolicy});
+  if (!base) return local;
+
+  // A request may restrict a process policy, never discard its requirements.
+  function intersect<T>(a?: readonly T[], b?: readonly T[]): readonly T[] | undefined {
+    return a && b ? a.filter(item => b.includes(item)) : a ?? b;
   }
-  return globalActivePolicy;
+  return createCryptoPolicy({
+    minSecurityLevel: Math.max(base.minSecurityLevel, local.minSecurityLevel) as NistSecurityLevel,
+    requireHybrid: base.requireHybrid || local.requireHybrid,
+    allowedKemSuites: intersect(base.allowedKemSuites, local.allowedKemSuites),
+    allowedSignatureSuites: intersect(base.allowedSignatureSuites, local.allowedSignatureSuites),
+    allowedArchivalSuites: intersect(base.allowedArchivalSuites, local.allowedArchivalSuites),
+    allowedKeyIds: intersect(base.allowedKeyIds, local.allowedKeyIds),
+    revokedKeyIds: [...new Set([...(base.revokedKeyIds ?? []), ...(local.revokedKeyIds ?? [])])],
+  });
 }
 
 /**

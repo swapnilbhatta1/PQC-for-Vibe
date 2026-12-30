@@ -1,3 +1,4 @@
+import { protectKeyPair } from '../keys/handle.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { p256 } from '@noble/curves/nist.js';
 import { shake256 } from '@noble/hashes/sha3.js';
@@ -333,7 +334,11 @@ function resolveSuiteForSecretBytes(
   if (secretBytes.length === HYBRID_SIGNATURE_SUITES['ed25519-ml-dsa-87'].secretKeyBytes) {
     return HYBRID_SIGNATURE_SUITES['ed25519-ml-dsa-87'];
   }
-  return HYBRID_SIGNATURE_SUITES['ed25519-ml-dsa-65'];
+  if (secretBytes.length === HYBRID_SIGN_SEED_BYTE_LENGTH ||
+      secretBytes.length === HYBRID_SIGNATURE_SUITES['ed25519-ml-dsa-65'].secretKeyBytes) {
+    throw new PqcInvalidArgumentError('Ambiguous signing key. Pass the suite explicitly or use a SecretKeyHandle.');
+  }
+  throw new PqcInvalidArgumentError('Invalid signing key length');
 }
 
 export function normalizeSigningSecretKeyForSuite(
@@ -347,6 +352,10 @@ export function normalizeSigningSecretKeyForSuite(
   suiteSpec: HybridSignatureSuiteSpec;
 } {
   if (isSecretKeyHandle(secretKeyInput)) {
+    if (secretKeyInput.purpose !== 'signature' ||
+        (explicitSuite !== undefined && explicitSuite !== secretKeyInput.suite)) {
+      throw new PqcInvalidArgumentError('Signing handle and suite mismatch');
+    }
     const handleSuite =
       explicitSuite ??
       (secretKeyInput.suite in HYBRID_SIGNATURE_SUITES
@@ -370,11 +379,21 @@ export function normalizeSigningSecretKeyForSuite(
       ? secretKeyInput.secretKey
       : secretKeyInput;
 
+  if (objSuite && explicitSuite && objSuite !== explicitSuite) {
+    throw new PqcInvalidArgumentError('Signing key and suite mismatch');
+  }
   const bytes = typeof raw === 'string' ? fromBase64Url(raw) : raw;
   if (!(bytes instanceof Uint8Array)) {
     throw new PqcInvalidArgumentError('Signing secretKey must be a Uint8Array, Base64URL string, or SecretKeyHandle');
   }
 
+  if (typeof raw === 'string') {
+    try {
+      return normalizeSigningSecretKeyOwnedCopy(bytes, explicitSuite ?? objSuite);
+    } finally {
+      zeroize(bytes);
+    }
+  }
   return normalizeSigningSecretKeyFromBytes(bytes, explicitSuite ?? objSuite);
 }
 
@@ -538,7 +557,7 @@ export function generateSigningKeyPair(
         seed.length
       );
     }
-    effectiveSeed = seed.slice();
+    effectiveSeed = new Uint8Array(seed);
   } else {
     effectiveSeed = randomBytes(HYBRID_SIGN_SEED_BYTE_LENGTH);
   }
@@ -567,7 +586,7 @@ export function generateSigningKeyPair(
       purpose: 'signature',
     });
 
-    return {
+    return protectKeyPair({
       suite: suiteSpec.id,
       nistLevel: suiteSpec.nistLevel,
       publicKey,
@@ -580,7 +599,7 @@ export function generateSigningKeyPair(
       prefixedPublicKey: `${PQPK1_PUBLIC_KEY_PREFIX}${publicKeyBase64Url}`,
       secretKeyBase64Url: toBase64Url(secretKey),
       seedBase64Url: toBase64Url(effectiveSeed),
-    };
+    });
   } finally {
     zeroize(classicalSeed, pqSeed);
   }

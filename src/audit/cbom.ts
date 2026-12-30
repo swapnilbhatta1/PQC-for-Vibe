@@ -12,7 +12,7 @@ export interface CycloneDxCbomComponent {
       primitive: string;
       executionEnvironment: 'software-plain-ram';
       classicalSecurityLevel: number;
-      nistQuantumSecurityCategory: 0 | 1 | 2 | 3 | 5;
+      nistQuantumSecurityLevel: 0 | 1 | 2 | 3 | 5;
     };
     oid?: string;
   };
@@ -90,7 +90,7 @@ function formatUuidV4(): string {
 export function generateCycloneDxCbom(
   report: AuditSummaryReport,
   projectName: string = 'audited-workspace',
-  toolVersion: string = '1.3.0'
+  toolVersion: string = '2.0.0'
 ): CycloneDxCbomDocument {
   const groupedFindings = new Map<string, AuditFinding[]>();
 
@@ -126,7 +126,7 @@ export function generateCycloneDxCbom(
                 primitive: representative.primitive,
                 executionEnvironment: 'software-plain-ram',
                 classicalSecurityLevel: representative.classicalSecurityBits,
-                nistQuantumSecurityCategory: representative.nistQuantumSecurityCategory,
+                nistQuantumSecurityLevel: representative.nistQuantumSecurityCategory,
               },
             }
           : {}),
@@ -137,7 +137,7 @@ export function generateCycloneDxCbom(
           location: item.file,
           line: item.line,
           offset: item.column,
-          additionalContext: item.matchedSnippet,
+          additionalContext: item.ruleId,
         })),
       },
       properties: [
@@ -157,8 +157,8 @@ export function generateCycloneDxCbom(
           value: String(representative.estimatedWireSizeDeltaBytes),
         },
         {
-          name: 'pqc-vibe:nistIr8547Compliant',
-          value: representative.severity === 'safe' ? 'true' : 'false',
+          name: 'pqc-vibe:classification',
+          value: representative.severity,
         },
       ],
     });
@@ -207,7 +207,7 @@ export function generateCycloneDxCbom(
         'bom-ref': 'target-application',
       },
       properties: [
-        { name: 'pqc-vibe:quantumReadinessScore', value: String(report.quantumReadinessScore) },
+        { name: 'pqc-vibe:quantumReadinessScore', value: String(report.quantumReadinessScore ?? 'N/A') },
         { name: 'pqc-vibe:grade', value: report.grade },
         { name: 'pqc-vibe:filesScanned', value: String(report.filesScanned) },
         { name: 'pqc-vibe:analysisEngine', value: report.analysisEngine },

@@ -1,7 +1,7 @@
 import { pqcArchivalSign, pqcSign, pqcWebhook } from '../src/index.js';
 
 async function main(): Promise<void> {
-  console.log('=== Fintech Tamper-Proof Webhook & 30-Year Archival Loan Contract Demo ===\n');
+  console.log('=== Fintech Signed Webhook & Archival Loan Contract Demo ===\n');
 
   const gatewaySigningKeys = pqcSign.generateKeyPair();
   const seenNonces = new Set<string>();
@@ -15,7 +15,7 @@ async function main(): Promise<void> {
     currency: 'BDT',
   });
 
-  const signedWebhook = pqcWebhook.signPayload(payoutEventBody, gatewaySigningKeys.seedBase64Url);
+  const signedWebhook = pqcWebhook.signPayload(payoutEventBody, gatewaySigningKeys.secretKeyHandle);
   console.log('Signed Webhook HTTP Headers:');
   console.log(`  x-pqc-webhook-timestamp : ${signedWebhook.headers['x-pqc-webhook-timestamp']}`);
   console.log(`  x-pqc-webhook-nonce     : ${signedWebhook.headers['x-pqc-webhook-nonce']}`);
@@ -41,7 +41,7 @@ async function main(): Promise<void> {
 
   // 4. Attacker modifies amountMinor in transit -> blocked!
   const tamperedBody = payoutEventBody.replace('1500000', '9990000');
-  const freshSigned = pqcWebhook.signPayload(payoutEventBody, gatewaySigningKeys.seedBase64Url);
+  const freshSigned = pqcWebhook.signPayload(payoutEventBody, gatewaySigningKeys.secretKeyHandle);
   const tamperedAttempt = pqcWebhook.verifyPayload(
     tamperedBody,
     freshSigned.headers,
