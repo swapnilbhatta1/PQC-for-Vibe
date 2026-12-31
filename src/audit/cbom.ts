@@ -90,7 +90,7 @@ function formatUuidV4(): string {
 export function generateCycloneDxCbom(
   report: AuditSummaryReport,
   projectName: string = 'audited-workspace',
-  toolVersion: string = '2.0.0'
+  toolVersion: string = '2.0.1'
 ): CycloneDxCbomDocument {
   const groupedFindings = new Map<string, AuditFinding[]>();
 

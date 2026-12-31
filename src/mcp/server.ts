@@ -85,7 +85,7 @@ export function createPqcMcpServer(workspace = process.cwd()): McpServer {
   }
   const server = new McpServer({
     name: 'pqc-for-vibe',
-    version: '2.0.0',
+    version: '2.0.1',
   });
 
   // 1. Tool: keygen

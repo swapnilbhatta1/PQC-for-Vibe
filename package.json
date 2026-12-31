@@ -1,6 +1,6 @@
 {
   "name": "pqc-for-vibe",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Hybrid post-quantum SDK, coding agent skill, migration scanner and local MCP tools",
   "keywords": [
     "post-quantum",

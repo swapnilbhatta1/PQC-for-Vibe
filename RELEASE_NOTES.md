@@ -1,16 +1,13 @@
-## What changed in 2.0.0
+## PQC-for-Vibe 2.0.1
 
-- Key setup refuses accidental replacement. Explicit rotation preserves historical decryption and verification keys.
-- Audit reports redact source values. Scanner coverage, strict protocol checks and CycloneDX 1.6 exports have regression tests.
-- Webhook verification tracks duplicates within one loaded module. Multi-instance applications can use `verifyWithStore` with a shared atomic nonce store.
-- The lab includes 588 selected NIST ACVP-Server cases. All 646 tests passed locally on Node 20.19.0, 22.24.0 and 24.22.3.
+- Node 20 compatibility is restored for the MCP server dependency and build tools. The project pins `@hono/node-server` 2.1.13 and `tsup` 8.5.1 while keeping `esbuild` 0.28.2.
+- CI now enforces dependency engine requirements across Node 20, 22 and 24. The same suite can run on Ubuntu x64 and ARM64.
+- The v2.0.0 public API, key files and wire formats are unchanged. Keep your existing keys.
 
-## Upgrading from v1
+## Install or upgrade
 
-Back up keys and test restoration first. Untagged signing seeds and ambiguous 4,064-byte signing secrets require an explicit `suite`. Prefer `secretKeyHandle` or a key provider. CLI secret printing has been removed. Read the [migration guide](https://github.com/swapnilbhatta1/PQC-for-Vibe/blob/v2.0.0/README.md#key-lifecycle-and-v1-migration).
+Run `npm install --save-exact pqc-for-vibe@2.0.1` in your app to upgrade the SDK. For project instructions, run `npx pqc-for-vibe@2.0.1 init`. Review any existing skill files before replacing local customizations.
 
-## Install
+For offline installation, verify the attached tarball against `SHA256SUMS`, then use `npm install ./pqc-for-vibe-2.0.1.tgz`.
 
-Download the attached tarball and verify it against `SHA256SUMS`. In the application directory run `npm install ./pqc-for-vibe-2.0.0.tgz` and `npx --no-install pqc-for-vibe init`. The equivalent skill-only command from the npm registry is `npx pqc-for-vibe@2.0.0 init` once published.
-
-The project has no independent security audit or NIST validation. See the [security guidance](https://github.com/swapnilbhatta1/PQC-for-Vibe/blob/v2.0.0/SECURITY.md) before deployment.
+[Migration guide](https://github.com/swapnilbhatta1/PQC-for-Vibe/blob/v2.0.1/README.md#key-lifecycle-and-v1-migration) · [Security guidance](https://github.com/swapnilbhatta1/PQC-for-Vibe/blob/v2.0.1/SECURITY.md)

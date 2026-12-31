@@ -1,15 +1,19 @@
 # PQC-for-Vibe
 
-A coding-agent skill, TypeScript SDK and local MCP server for hybrid post-quantum encryption, signatures and migration planning. MIT licensed. **[Release v2.0.0](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/tag/v2.0.0)** · [Upgrade from v1](#key-lifecycle-and-v1-migration) · [Test vectors](tests/lab/vectors/README.md)
+A coding-agent skill, TypeScript SDK and local MCP server for hybrid post-quantum encryption, signatures and migration planning. MIT licensed. **[Release v2.0.1](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/tag/v2.0.1)** · [Upgrade from v1](#key-lifecycle-and-v1-migration) · [Test vectors](tests/lab/vectors/README.md)
 
 **Independent security review is pending.** Use test data first. The project has no NIST algorithm validation or FIPS 140-3 module certificate. Read [SECURITY.md](SECURITY.md) before evaluating a deployment.
+
+## What changed in v2.0.1
+
+This patch fixes Node 20 dependency warnings and checks engine compatibility in CI. It preserves the v2.0.0 API, key files and wire formats. Upgrading from v2.0.0 requires no key rotation. [View on npm](https://www.npmjs.com/package/pqc-for-vibe).
 
 ## Install the skill
 
 Use Node.js 20.19+ and npm. Run this in your application directory to install project instructions from the versioned npm package.
 
 ```sh
-npx pqc-for-vibe@2.0.0 init
+npx pqc-for-vibe@2.0.1 init
 ```
 
 Review the generated files and start a new agent session. The command installs Codex and Claude skills under `.agents/skills/pqc-for-vibe` and `.claude/skills/pqc-for-vibe` with their references, a Cursor rule, and guidance in `CLAUDE.md` and `GEMINI.md`. It does not generate keys, add an SDK dependency or start an MCP server.
@@ -17,20 +21,20 @@ Review the generated files and start a new agent session. The command installs C
 ### Install the SDK and local CLI
 
 ```sh
-npm install --save-exact pqc-for-vibe@2.0.0
+npm install --save-exact pqc-for-vibe@2.0.1
 npx --no-install pqc-for-vibe --version
 ```
 
-If the package is unavailable on npm, download [pqc-for-vibe-2.0.0.tgz](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/download/v2.0.0/pqc-for-vibe-2.0.0.tgz) from GitHub Releases, verify its SHA-256 against `SHA256SUMS`, then run the following from your app directory with the downloaded file.
+If the package is unavailable on npm, download [pqc-for-vibe-2.0.1.tgz](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/download/v2.0.1/pqc-for-vibe-2.0.1.tgz) from GitHub Releases, verify its SHA-256 against `SHA256SUMS`, then run the following from your app directory with the downloaded file.
 
 ```sh
-npm install ./pqc-for-vibe-2.0.0.tgz
+npm install ./pqc-for-vibe-2.0.1.tgz
 npx --no-install pqc-for-vibe init
 ```
 
-To build the same version from source, check out `v2.0.0` and run `npm ci`, `npm test`, `npm run build` and `npm pack` in the repository. To install only the instructions from a reviewed checkout, use `npx skills add /path/to/PQC-for-Vibe -a codex`.
+To build the same version from source, check out `v2.0.1` and run `npm ci`, `npm test`, `npm run build` and `npm pack` in the repository. To install only the instructions from a reviewed checkout, use `npx skills add /path/to/PQC-for-Vibe -a codex`.
 
-**বাংলা** — স্কিল ইনস্টল করতে প্রজেক্টের ফোল্ডারে `npx pqc-for-vibe@2.0.0 init` চালান। কোডে SDK ব্যবহার করলে প্যাকেজটিও dependency হিসেবে ইনস্টল করুন। পুরোনো প্রজেক্টে key বদলানোর আগে সুরক্ষিত ব্যাকআপ ও পুনরুদ্ধারের পরীক্ষা করুন। এজেন্টকে private key বা `.env.pqc` ফাইল দেবেন না।
+**বাংলা** — স্কিল ইনস্টল করতে প্রজেক্টের ফোল্ডারে `npx pqc-for-vibe@2.0.1 init` চালান। কোডে SDK ব্যবহার করলে প্যাকেজটিও dependency হিসেবে ইনস্টল করুন। পুরোনো প্রজেক্টে key বদলানোর আগে সুরক্ষিত ব্যাকআপ ও পুনরুদ্ধারের পরীক্ষা করুন। এজেন্টকে private key বা `.env.pqc` ফাইল দেবেন না।
 
 ## First run in a new project
 
@@ -141,7 +145,7 @@ The [NIST standards](https://csrc.nist.gov/projects/post-quantum-cryptography/po
 
 ## Verification and references
 
-The v2.0.0 test run passed 646 tests on each of Node 20.19.0, 22.24.0 and 24.22.3. These include 588 selected [NIST ACVP-Server cases](https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/json-files). The cases check primitive outputs. They do not certify the SDK, hybrid protocols or application security.
+The [CI workflow](https://github.com/swapnilbhatta1/PQC-for-Vibe/actions/workflows/ci.yml) runs 646 tests on each of Node 20, 22 and 24. These include 588 selected [NIST ACVP-Server cases](https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/json-files). The cases check primitive outputs. They do not certify the SDK, hybrid protocols or application security.
 
 `npm run test:lab` runs 588 selected published ACVP cases offline alongside local regression, malformed-input and property tests. `npm run vectors:check` independently checks the upstream inputs and extraction. See [provenance and exact coverage](tests/lab/vectors/README.md). `npm run typecheck`, `npm test`, `npm run build` and `npm run audit:self` cover the local release checks. An esbuild browser build is a portability check. Test any actual deployment runtime separately.
 

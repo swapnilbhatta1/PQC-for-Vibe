@@ -21,7 +21,7 @@ import { verifyWebhookPayload } from '../sign/webhook.js';
 import { pqcStandards } from '../standards/registry.js';
 import { generateEncryptionKeyPair } from '../vault/hybrid-vault.js';
 
-const CLI_VERSION = '2.0.0';
+const CLI_VERSION = '2.0.1';
 
 function printHelp(): void {
   const helpText = `
