@@ -83,7 +83,7 @@
     "node": ">=20.19.0"
   },
   "scripts": {
-    "build": "node ./node_modules/tsup/dist/cli-default.js src/index.ts --format esm,cjs --dts --clean --sourcemap --treeshake --splitting false && node ./node_modules/tsup/dist/cli-default.js --entry.core src/core/index.ts --format esm,cjs --dts --sourcemap --treeshake --splitting false && node ./node_modules/tsup/dist/cli-default.js --entry.node src/node.ts --format esm,cjs --dts --sourcemap --treeshake --splitting false --external typescript && node ./node_modules/tsup/dist/cli-default.js --entry.cli src/cli/index.ts --format esm --sourcemap --external typescript",
+    "build": "node ./node_modules/tsup/dist/cli-default.js src/index.ts --format esm,cjs --dts --clean --sourcemap --treeshake --splitting false && node ./node_modules/tsup/dist/cli-default.js --entry.core src/core/index.ts --format esm,cjs --dts --sourcemap --treeshake --splitting false && node ./node_modules/tsup/dist/cli-default.js --entry.node src/node.ts --format esm,cjs --dts --sourcemap --splitting false --external typescript && node ./node_modules/tsup/dist/cli-default.js --entry.cli src/cli/index.ts --format esm --sourcemap --external typescript",
     "test": "node ./node_modules/vitest/vitest.mjs run",
     "test:lab": "node ./node_modules/vitest/vitest.mjs run tests/lab",
     "test:watch": "node ./node_modules/vitest/vitest.mjs",
@@ -96,6 +96,7 @@
     "test:package": "node ./scripts/check-package.mjs"
   },
   "dependencies": {
+    "@hono/node-server": "2.1.13",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@noble/curves": "2.5.2",
     "@noble/hashes": "2.5.1",
@@ -103,13 +104,21 @@
     "zod": "4.6.7",
     "typescript": "5.9.3"
   },
+  "overrides": {
+    "tsup": {
+      "esbuild": "0.28.2"
+    }
+  },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "fast-check": "^4.0.0",
-    "tsup": "9.0.0",
+    "tsup": "8.5.1",
     "tsx": "4.23.16",
     "vitest": "4.1.12",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }
