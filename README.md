@@ -46,13 +46,6 @@ npx --no-install pqc-for-vibe --version
 **[Release v2.0.1](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/tag/v2.0.1)** fixes Node 20 dependency warnings and checks engine compatibility in CI. The v2.0.0 API, key files and wire formats are unchanged. Upgrading from v2.0.0 requires no key rotation.
 
 <details>
-<summary><strong>বাংলা · ইনস্টলেশন ও চাবির নিরাপত্তা</strong></summary>
-
-স্কিল ইনস্টল করতে প্রজেক্টের ফোল্ডারে `npx pqc-for-vibe@2.0.1 init` চালান। কোডে SDK ব্যবহার করলে প্যাকেজটিও dependency হিসেবে ইনস্টল করুন। পুরোনো প্রজেক্টে key বদলানোর আগে সুরক্ষিত ব্যাকআপ ও পুনরুদ্ধারের পরীক্ষা করুন। এজেন্টকে private key বা `.env.pqc` ফাইল দেবেন না।
-
-</details>
-
-<details>
 <summary><strong>Install from a release archive or build from source</strong></summary>
 
 If the package is unavailable on npm, download [pqc-for-vibe-2.0.1.tgz](https://github.com/swapnilbhatta1/PQC-for-Vibe/releases/download/v2.0.1/pqc-for-vibe-2.0.1.tgz) from GitHub Releases, verify its SHA-256 against `SHA256SUMS`, then run the following from your app directory with the downloaded file.
